@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the window before Compose draws; the app theme is in ui/Theme.kt. -->
+    <style name="Theme.KeaScore" parent="android:Theme.Material.NoActionBar" />
+    <color name="ic_launcher_background">#374DF5</color>
+</resources>

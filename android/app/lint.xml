@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- The launcher icon is an <adaptive-icon>. Lint says the -v26 qualifier is
+         not needed (minSdk is 26), but aapt2 does not find the icon in
+         mipmap-anydpi without it: the build fails. -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
+</lint>

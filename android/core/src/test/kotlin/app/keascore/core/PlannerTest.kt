@@ -1,0 +1,120 @@
+package app.keascore.core
+
+import app.keascore.core.LocalState.Companion.DAY
+import app.keascore.core.LocalState.Companion.HOUR
+import app.keascore.core.LocalState.Companion.MINUTE
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+
+class PlannerTest {
+    private val planner = Planner(ZoneId.of("America/Los_Angeles"))
+    private val t0 = 1_798_288_200_000L // 2026-12-26 12:30 UTC, 4:30 in Los Angeles
+    private val chelsea = Follow("team", "soccer:363", "Chelsea")
+    private val game = Event(
+        "espn:1", league = "soccer/eng.1", sport = "soccer", kind = "match", start = t0, hasLive = true,
+        home = Side("soccer:363", "Chelsea"), away = Side("soccer:1", "Arsenal"),
+    )
+    private val race = Event(
+        "cal:1", league = "cal/fe", sport = "motorsport", kind = "race", name = "Race", group = "Miami ePrix", start = t0,
+    )
+
+    private fun state(vararg events: Event, settings: Settings = Settings(), follows: List<Follow> = listOf(chelsea, Follow("league", "cal/fe"), Follow("league", "golf/eur"))) =
+        LocalState(events = events.associateBy { it.id }, follows = follows, settings = settings)
+
+    @Test
+    fun `reminder, then start`() {
+        val s = state(game)
+        assertEquals(t0 - 30 * MINUTE, planner.next(s, t0 - DAY))
+        assertTrue(planner.due(s, t0 - 31 * MINUTE).isEmpty())
+        val n = planner.due(s, t0 - 30 * MINUTE).single()
+        assertEquals("Chelsea - Arsenal", n.title)
+        assertTrue(n.text, n.text.startsWith("Starts in 30 min, at 4:30"))
+        val after = s.copy(handledUntil = t0 - 30 * MINUTE)
+        assertTrue(planner.due(after, t0 - 29 * MINUTE).isEmpty())
+        assertEquals(t0, planner.next(after, t0 - 29 * MINUTE))
+    }
+
+    @Test
+    fun `a late phone gives no reminder after the start`() {
+        assertTrue(planner.due(state(game), t0 + MINUTE).isEmpty())
+    }
+
+    @Test
+    fun `each switch stops its own type`() {
+        assertTrue(planner.due(state(game, settings = Settings(reminder = false)), t0 - 30 * MINUTE).isEmpty())
+        val goal = Moment(5, "espn:1", "score", "Goal! Chelsea", at = t0)
+        assertEquals(1, planner.notices(state(game), listOf(goal), t0).size)
+        assertTrue(planner.notices(state(game, settings = Settings(score = false)), listOf(goal), t0).isEmpty())
+        assertEquals(1, planner.notices(state(game, settings = Settings(end = false)), listOf(goal), t0).size)
+    }
+
+    @Test
+    fun `a muted team gives nothing, but its followed league does`() {
+        val muted = chelsea.copy(notify = false)
+        assertNull(planner.next(state(game, follows = listOf(muted)), t0 - DAY))
+        assertEquals(t0 - 30 * MINUTE, planner.next(state(game, follows = listOf(muted, Follow("league", "soccer/eng.1"))), t0 - DAY))
+    }
+
+    @Test
+    fun `a race without live data starts by the clock, and only one time`() {
+        val s = state(race)
+        val n = planner.due(s, t0).single { it.kind == "start" }
+        assertEquals("Starts now: Miami ePrix - Race", n.title)
+        val done = planner.remember(s, listOf(n), t0)
+        val fromServer = Moment(1, "cal:1", "start", "Started", at = t0)
+        assertTrue(planner.notices(done, listOf(fromServer), t0 + MINUTE).isEmpty())
+        assertEquals(1, planner.notices(s, listOf(fromServer), t0 + MINUTE).size)
+    }
+
+    @Test
+    fun `practice is off by default`() {
+        assertNull(planner.next(state(race.copy(kind = "practice")), t0 - DAY))
+        assertEquals(t0 - 30 * MINUTE, planner.next(state(race.copy(kind = "practice"), settings = Settings(practice = true)), t0 - DAY))
+    }
+
+    @Test
+    fun `stays connected only while a game runs`() {
+        assertTrue(planner.live(state(game), t0 - HOUR).isEmpty())
+        assertEquals(1, planner.live(state(game), t0).size)
+        assertEquals(1, planner.live(state(game.copy(status = Status.LIVE)), t0 + 4 * HOUR).size)
+        assertTrue(planner.live(state(game.copy(status = Status.FINISHED)), t0 + 2 * HOUR).isEmpty())
+        assertTrue(planner.live(state(race), t0).isEmpty())
+    }
+
+    @Test
+    fun `golf with only a day, then with tee times`() {
+        val golf = Event("espn:9", league = "golf/eur", sport = "golf", kind = "tournament", name = "Dubai", start = t0, tbd = "2027-01-21")
+        val morning = 1_800_547_200_000L // 2027-01-21 8:00 in Los Angeles
+        assertEquals(morning, planner.next(state(golf), t0))
+        assertEquals("Today: Dubai", planner.due(state(golf), morning).single().title)
+        // The second round, while the tournament is live
+        val round2 = golf.copy(status = Status.LIVE, paused = true, sessionStart = morning + DAY)
+        assertEquals(morning + DAY - 30 * MINUTE, planner.next(state(round2), morning + HOUR))
+    }
+
+    @Test
+    fun `old news is not shown`() {
+        val goal = Moment(5, "espn:1", "score", "Goal!", at = t0)
+        val end = goal.copy(kind = "end")
+        assertEquals(listOf("end"), planner.notices(state(game), listOf(goal, end), t0 + 2 * HOUR).map { it.kind })
+    }
+
+    @Test
+    fun `sync answers`() {
+        val s = state(game).with(SyncAnswer(5, 1, false, listOf(race), follows = listOf(chelsea)), t0)
+        assertEquals(setOf("espn:1", "cal:1"), s.events.keys)
+        val removed = s.with(SyncAnswer(6, 1, false, listOf(race.copy(status = Status.REMOVED))), t0)
+        assertEquals(setOf("espn:1"), removed.events.keys)
+        assertEquals(setOf("cal:1"), s.with(SyncAnswer(7, 2, true, listOf(race)), t0).events.keys)
+    }
+
+    @Test
+    fun `server addresses`() {
+        assertEquals("https://scores.example.org/", Api.parseServer(" scores.example.org/ ").toString())
+        assertEquals("http://localhost:18090/", Api.parseServer("http://localhost:18090").toString())
+        assertNull(Api.parseServer("two words"))
+    }
+}

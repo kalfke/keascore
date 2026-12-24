@@ -1,0 +1,83 @@
+# KeaScore
+
+A private score tracker in the style of SofaScore, with golf and many race series.
+
+* **One server binary** (Rust, axum, SQLite). It reads the calendars and scores from public sources and
+  serves a web app and a JSON API.
+* **Android app** in `android/` (Kotlin, Jetpack Compose). It keeps a copy of the followed events, so
+  reminders also work when the phone cannot reach the server.
+* **Notifications**, each type with its own switch: before the start, start, goals, half-time and periods,
+  red cards, new leader, final result, time changes. Qualifying and practice have their own switches.
+
+There is no sign-in: all clients share one list of favorites. Run it only on a private network or a VPN.
+
+## Sources
+
+| Source | Used for | Documented for programs |
+|---|---|---|
+| site.api.espn.com | soccer, golf, F1, IndyCar, NASCAR, US sports, tennis, UFC | no |
+| api.motogp.pulselive.com | MotoGP, Moto2, Moto3, live timing | no |
+| [TheSportsDB](https://www.thesportsdb.com/documentation) | WEC, IMSA, WRC, Formula E, DTM, WorldSBK, BTCC, Dakar, Bulgarian league, USL League Two; second source for the others | yes |
+| [sportstimes/f1](https://github.com/sportstimes/f1) | F2, F3, F1 Academy; second source for F1, IndyCar, MotoGP | open data |
+
+The leagues are in `src/catalog.rs`. TheSportsDB and sportstimes/f1 have no live scores in the free version:
+for those, the clock decides if an event runs, and results come later or not at all.
+
+### How the server stays polite
+
+All requests go through `src/fetch.rs`:
+
+* one request at a time for each host, with a pause between requests (2 s for ESPN, 7.5 s for TheSportsDB);
+* a limit for each host and day, which a restart does not reset;
+* after a 429 or 403, no request for 15 minutes, then 30, up to 1 day; `Retry-After` is obeyed;
+* calendars are read 1 or 2 times a day;
+* scores are read each 60 s, and only while a *followed* event runs or somebody looks at the page of today.
+  All soccer matches of a day are one request. Golf is read each 5 minutes;
+* match details and tables are read when somebody opens them, and then kept;
+* each logo is read once.
+
+The page **Settings → Sources** shows the requests of today and all differences between two sources.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `KEASCORE_BIND` | `0.0.0.0:8080` | listen address |
+| `KEASCORE_DATA_DIR` | `./data` (`/data` in Docker) | database and logos |
+| `KEASCORE_LIVE_SECS` | `60` | time between two reads of live scores (30–3600) |
+| `KEASCORE_SPORTSDB_KEY` | `123` | key of TheSportsDB; `123` is the free public key |
+| `KEASCORE_FETCH` | `true` | `false`: no requests to the sources |
+| `KEASCORE_APK_DIR` | `$DATA_DIR/apk` | `keascore.apk` and `keascore.json`, for the download |
+
+`follows.default.json` has the favorites of a new installation.
+
+## Develop and test
+
+```sh
+cargo run                         # http://localhost:8080
+cargo test                        # server; sends no requests
+node tests/ui/view.test.mjs       # web app rules
+(cd android && ./gradlew :core:test -Pkeascore.coreOnly=true)   # Android rules, on any JVM
+```
+
+`KEASCORE_TEST_URL=http://127.0.0.1:8080` also runs the Android client against a server; it changes nothing there.
+
+### Build the APK
+
+```sh
+cd android
+./gradlew :app:assembleDebug      # on ARM64 Linux: muvm -- bash -c "cd $PWD && ./gradlew --no-daemon :app:assembleDebug"
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+`:app:publishApk` makes the signed release APK and its build information for `KEASCORE_APK_DIR`. It needs a key
+in `~/.config/keascore/release-signing.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
+
+To use a development server on a phone: `adb reverse tcp:8080 tcp:8080`, then connect to `http://localhost:8080`.
+
+## How notifications work
+
+1. The server compares each new state of an event with the old one (`src/diff.rs`) and stores what happened.
+2. The app syncs each 15 minutes and sets one exact alarm for the next reminder or start (`Planner.kt`).
+3. When a followed game starts, the app opens a connection that waits on the server for news
+   (`LiveService.kt`). It closes after the game. Golf uses only the 15-minute sync, because a tournament runs for days.

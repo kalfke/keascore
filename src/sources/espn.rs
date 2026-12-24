@@ -1,0 +1,474 @@
+//! ESPN's scoreboard, for most sports. ESPN does not document it, so the reader accepts
+//! missing fields, and the requests are few.
+
+use chrono::{DateTime, NaiveDate};
+use chrono_tz::America::New_York;
+use serde_json::Value;
+
+use super::{flag, list, text, time};
+use crate::{
+    catalog::League,
+    model::{Entry, Event, Incident, Side, Status, Team},
+};
+
+/// ESPN's maximum: with a larger number, it answers with only 25 events. It cuts a longer
+/// list without a warning (college basketball has 1500 games in a month).
+pub const LIMIT: usize = 1000;
+
+const BASE: &str = "https://site.api.espn.com/apis/site/v2/sports";
+
+/// `dates`: YYYYMMDD, YYYYMM, or YYYYMMDD-YYYYMMDD (calendar sports only).
+pub fn scoreboard_url(path: &str, dates: &str) -> String {
+    // Without a group, the college sports have only the teams of the ranking.
+    let group = match path {
+        "football/college-football" => "&groups=80",
+        "basketball/mens-college-basketball" => "&groups=50",
+        _ => "",
+    };
+    format!("{BASE}/{path}/scoreboard?dates={dates}&limit={LIMIT}{group}")
+}
+
+/// Golf: tee times and positions, much smaller than the scoreboard with each hole.
+pub fn leaderboard_url(league: &str, event: &str) -> String {
+    let tour = league.trim_start_matches("golf/");
+    format!(
+        "https://site.web.api.espn.com/apis/site/v2/sports/golf/leaderboard?league={tour}&event={event}"
+    )
+}
+
+pub fn teams_url(league: &str) -> String {
+    format!("{BASE}/{league}/teams?limit=1000")
+}
+
+pub fn summary_url(league: &str, event: &str) -> String {
+    format!("{BASE}/{league}/summary?event={event}")
+}
+
+pub fn standings_url(league: &str) -> String {
+    format!("https://site.api.espn.com/apis/v2/sports/{league}/standings")
+}
+
+/// ESPN's day starts at midnight in New York.
+pub fn day(ms: i64) -> NaiveDate {
+    DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .with_timezone(&New_York)
+        .date_naive()
+}
+
+/// Soccer teams have one id in all competitions. In the other sports, the same number can be
+/// two teams (the Giants and a college), so the league is a part of the id.
+pub fn team_id(league: &League, id: &str) -> String {
+    match league.sport {
+        "soccer" | "tennis" | "golf" | "mma" => format!("{}:{id}", league.sport),
+        _ => format!("{}:{id}", league.id),
+    }
+}
+
+pub fn events(league: &League, root: &Value) -> Vec<Event> {
+    list(root, "/events").iter().flat_map(|e| event(league, e)).collect()
+}
+
+/// One entry of the scoreboard. A race weekend gives one event for each session.
+pub fn event(league: &League, e: &Value) -> Vec<Event> {
+    match league.sport {
+        "golf" => golf(league, e).into_iter().collect(),
+        "motorsport" => sessions(league, e),
+        "tennis" => tennis(league, e),
+        "mma" => card(league, e).into_iter().collect(),
+        _ => game(league, e, &e["competitions"][0]).into_iter().collect(),
+    }
+}
+
+/// The fields that all sports share.
+fn base(league: &League, id: &str, e: &Value, c: &Value) -> Option<Event> {
+    let date = Some(text(c, "/date")).filter(|d| !d.is_empty());
+    let start = time(&date.unwrap_or_else(|| text(e, "/date")))?;
+    let mut out = Event {
+        id: format!("espn:{id}"),
+        league: league.id.into(),
+        sport: league.sport.into(),
+        name: text(e, "/name"),
+        start,
+        // False: the time is midnight in New York, and only the day is right.
+        tbd: (c["timeValid"] == false).then(|| day(start).to_string()),
+        venue: [text(c, "/venue/fullName"), text(e, "/circuit/fullName")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default(),
+        tv: text(c, "/broadcast").replace('/', ", "),
+        has_live: true,
+        ..Default::default()
+    };
+    let status = if c["status"].is_object() { &c["status"] } else { &e["status"] };
+    set_status(&mut out, status);
+    Some(out)
+}
+
+fn set_status(e: &mut Event, s: &Value) {
+    let name = text(s, "/type/name");
+    let has = |part: &str| name.contains(part);
+    // Golf between two rounds: `post`, but not completed.
+    let between = has("PLAY_COMPLETE");
+    e.status = if has("POSTPONED") {
+        Status::Postponed
+    } else if has("CANCEL") || has("ABANDONED") || has("FORFEIT") {
+        Status::Cancelled
+    } else if between && !flag(s, "/type/completed") {
+        Status::Live
+    } else {
+        match text(s, "/type/state").as_str() {
+            "in" => Status::Live,
+            "post" => Status::Finished,
+            _ => Status::Scheduled,
+        }
+    };
+    e.period = s["period"].as_i64().unwrap_or(0);
+    e.paused = e.status == Status::Live
+        && (between || ["HALFTIME", "END_PERIOD", "END_OF", "SUSPENDED"].iter().any(|p| has(p)));
+    let short = text(s, "/type/shortDetail");
+    e.clock = match e.status {
+        Status::Scheduled | Status::Removed => String::new(),
+        Status::Postponed => "Postponed".into(),
+        Status::Cancelled => "Cancelled".into(),
+        Status::Live if e.is_golf() && between => format!("End of round {}", e.period),
+        Status::Live if e.is_golf() => format!("Round {}", e.period.max(1)),
+        Status::Live if e.sport == "soccer" && !e.paused => text(s, "/displayClock"),
+        Status::Live | Status::Finished => short,
+    };
+}
+
+fn game(league: &League, e: &Value, c: &Value) -> Option<Event> {
+    let mut out = base(league, &text(e, "/id"), e, c)?;
+    out.kind = "match".into();
+    out.round = list(c, "/notes").iter().map(|n| text(n, "/headline")).next().unwrap_or_default();
+    let side = |which: &str| {
+        let t = list(c, "/competitors").iter().find(|t| t["homeAway"] == which)?;
+        Some(Side {
+            id: team_id(league, &text(t, "/team/id")),
+            name: text(t, "/team/displayName"),
+            short: text(t, "/team/abbreviation"),
+            logo: text(t, "/team/logo"),
+            score: if out.status == Status::Scheduled { String::new() } else { text(t, "/score") },
+            periods: list(t, "/linescores")
+                .iter()
+                .map(|l| {
+                    let shown = text(l, "/displayValue");
+                    if shown.is_empty() { whole(&text(l, "/value")) } else { shown }
+                })
+                .collect(),
+            winner: flag(t, "/winner"),
+            record: text(t, "/records/0/summary"),
+        })
+    };
+    let (home, away) = (side("home")?, side("away")?);
+    out.incidents = list(c, "/details").iter().filter_map(|d| incident(d, t_id(c, "home"))).collect();
+    out.name = format!("{} - {}", home.name, away.name);
+    (out.home, out.away) = (Some(home), Some(away));
+    Some(out)
+}
+
+fn t_id(c: &Value, which: &str) -> String {
+    let t = list(c, "/competitors").iter().find(|t| t["homeAway"] == which);
+    t.map_or(String::new(), |t| text(t, "/team/id"))
+}
+
+fn whole(s: &str) -> String {
+    s.strip_suffix(".0").unwrap_or(s).to_owned()
+}
+
+/// A goal or a card in a soccer match.
+fn incident(d: &Value, home_id: String) -> Option<Incident> {
+    let kind = if flag(d, "/shootout") {
+        return None;
+    } else if flag(d, "/redCard") {
+        "red"
+    } else if flag(d, "/yellowCard") {
+        "yellow"
+    } else if flag(d, "/ownGoal") {
+        "own_goal"
+    } else if flag(d, "/scoringPlay") && flag(d, "/penaltyKick") {
+        "penalty"
+    } else if flag(d, "/scoringPlay") {
+        "goal"
+    } else if flag(d, "/penaltyKick") {
+        "missed_penalty"
+    } else {
+        return None;
+    };
+    Some(Incident {
+        clock: text(d, "/clock/displayValue"),
+        kind: kind.into(),
+        home: text(d, "/team/id") == home_id,
+        player: text(d, "/athletesInvolved/0/displayName"),
+    })
+}
+
+fn athlete(league: &League, c: &Value) -> Entry {
+    Entry {
+        id: team_id(league, &text(c, "/id")),
+        pos: text(c, "/order"),
+        name: text(c, "/athlete/displayName"),
+        flag: text(c, "/athlete/flag/href"),
+        ..Default::default()
+    }
+}
+
+fn golf(league: &League, e: &Value) -> Option<Event> {
+    let c = &e["competitions"][0];
+    let mut out = base(league, &text(e, "/id"), e, c)?;
+    out.kind = "tournament".into();
+    // The scoreboard has the first day only, at midnight in New York.
+    out.tbd = Some(day(out.start).to_string());
+    out.end = time(&text(e, "/endDate"));
+    out.last_day = out.end.map(|t| day(t).to_string());
+    out.venue = text(e, "/courses/0/name");
+    if let Some(purse) = e["displayPurse"].as_str() {
+        out.round = format!("Purse {purse}");
+    }
+    let mut tee_times = Vec::new();
+    for p in list(c, "/competitors") {
+        let mut x = athlete(league, p);
+        x.pos = text(p, "/status/position/displayName");
+        x.score = match &p["score"] {
+            Value::Object(_) => text(p, "/score/displayValue"),
+            _ => text(p, "/score"),
+        };
+        let thru = text(p, "/status/displayThru");
+        let tee = text(p, "/status/teeTime");
+        x.detail = match text(p, "/status/type/state").as_str() {
+            "in" if !thru.is_empty() => format!("Thru {thru}"),
+            "post" => text(p, "/status/type/shortDetail"),
+            // The client shows this time in its own time zone.
+            _ if !tee.is_empty() => tee.clone(),
+            _ => String::new(),
+        };
+        if text(p, "/status/type/state") == "pre"
+            && let Some(t) = time(&tee)
+        {
+            tee_times.push(t);
+        }
+        out.field.push(x);
+    }
+    let ranked = out.field.iter().any(|x| !x.pos.is_empty());
+    if ranked {
+        let order = |x: &Entry| x.pos.trim_start_matches('T').parse().unwrap_or(i64::MAX);
+        out.field.sort_by_key(order);
+    } else {
+        rank_by_score(&mut out.field);
+    }
+    out.session_start = tee_times.into_iter().min();
+    if out.status == Status::Scheduled {
+        // The list has the players before the start, in no useful order.
+        out.field.iter_mut().for_each(|x| x.pos.clear());
+        if let Some(t) = out.session_start {
+            out.start = t;
+            out.tbd = None;
+        }
+    }
+    Some(out)
+}
+
+/// The scoreboard has the order, but no shared places (T3).
+fn rank_by_score(field: &mut [Entry]) {
+    let scores: Vec<String> = field.iter().map(|x| x.score.clone()).collect();
+    for (i, x) in field.iter_mut().enumerate() {
+        if x.score.is_empty() {
+            x.pos.clear();
+            continue;
+        }
+        let first = scores.iter().position(|s| *s == x.score).unwrap_or(i);
+        let tied = scores.iter().filter(|s| **s == x.score).count() > 1;
+        x.pos = format!("{}{}", if tied { "T" } else { "" }, first + 1);
+    }
+}
+
+fn sessions(league: &League, e: &Value) -> Vec<Event> {
+    let all = list(e, "/competitions");
+    all.iter()
+        .filter_map(|c| {
+            let mut out = base(league, &text(c, "/id"), e, c)?;
+            let (kind, name) = match text(c, "/type/abbreviation").as_str() {
+                "" | "Race" => ("race", "Race".to_owned()),
+                "Qual" => ("qualifying", "Qualifying".into()),
+                "SS" => ("qualifying", "Sprint Qualifying".into()),
+                "SR" => ("sprint", "Sprint".into()),
+                p if p.starts_with("FP") => ("practice", p.replace("FP", "Practice ")),
+                p => ("practice", p.to_owned()),
+            };
+            out.group = text(e, "/name");
+            out.kind = kind.into();
+            // NASCAR and IndyCar: only the race, so the name of the event is enough.
+            out.name = if all.len() == 1 { out.group.clone() } else { name };
+            out.field = list(c, "/competitors").iter().map(|p| athlete(league, p)).collect();
+            if out.status == Status::Scheduled {
+                out.field.clear();
+            }
+            // `period` counts laps here.
+            if out.status == Status::Live && kind != "practice" && kind != "qualifying" {
+                if out.period > 0 {
+                    out.clock = format!("Lap {}", out.period);
+                }
+                out.paused = false;
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+/// The singles matches of a tournament.
+fn tennis(league: &League, e: &Value) -> Vec<Event> {
+    let mut out = Vec::new();
+    for g in list(e, "/groupings") {
+        let slug = text(g, "/grouping/slug");
+        let ours = if league.id == "tennis/atp" { "mens-singles" } else { "womens-singles" };
+        if slug != ours {
+            continue;
+        }
+        for c in list(g, "/competitions") {
+            let Some(mut m) = base(league, &text(c, "/id"), e, c) else { continue };
+            let side = |which: &str| {
+                let t = list(c, "/competitors").iter().find(|t| t["homeAway"] == which)?;
+                let sets = list(t, "/linescores");
+                Some(Side {
+                    id: team_id(league, &text(t, "/id")),
+                    name: text(t, "/athlete/displayName"),
+                    short: text(t, "/athlete/shortName"),
+                    logo: text(t, "/athlete/flag/href"),
+                    score: match m.status {
+                        Status::Live | Status::Finished => {
+                            sets.iter().filter(|s| flag(s, "/winner")).count().to_string()
+                        }
+                        _ => String::new(),
+                    },
+                    periods: sets.iter().map(|s| whole(&text(s, "/value"))).collect(),
+                    winner: flag(t, "/winner"),
+                    record: String::new(),
+                })
+            };
+            let (Some(home), Some(away)) = (side("home"), side("away")) else { continue };
+            // A place in the draw without a player yet
+            if home.name.is_empty() || away.name.is_empty() || home.name == "TBD" {
+                continue;
+            }
+            m.kind = "match".into();
+            m.group = text(e, "/name");
+            m.round = text(c, "/round/displayName");
+            m.venue = text(c, "/venue/court");
+            m.name = format!("{} - {}", home.name, away.name);
+            (m.home, m.away) = (Some(home), Some(away));
+            out.push(m);
+        }
+    }
+    out
+}
+
+fn card(league: &League, e: &Value) -> Option<Event> {
+    // The main fight is last.
+    let fights = list(e, "/competitions");
+    let main = fights.last()?;
+    let mut out = base(league, &text(e, "/id"), e, main)?;
+    set_status(&mut out, &e["status"]);
+    out.start = time(&text(e, "/date"))?;
+    out.kind = "card".into();
+    out.venue = text(e, "/venues/0/fullName");
+    out.field = fights
+        .iter()
+        .rev()
+        .map(|f| {
+            let names: Vec<_> = list(f, "/competitors").iter().map(|c| text(c, "/athlete/displayName")).collect();
+            let winner = list(f, "/competitors").iter().find(|c| flag(c, "/winner"));
+            Entry {
+                name: names.join(" vs "),
+                detail: text(f, "/type/abbreviation"),
+                score: winner.map_or(String::new(), |w| text(w, "/athlete/shortName")),
+                ..Default::default()
+            }
+        })
+        .collect();
+    Some(out)
+}
+
+pub fn teams(league: &League, root: &Value) -> Vec<Team> {
+    list(root, "/sports/0/leagues/0/teams")
+        .iter()
+        .map(|t| Team {
+            id: team_id(league, &text(t, "/team/id")),
+            name: text(t, "/team/displayName"),
+            short: text(t, "/team/abbreviation"),
+            logo: text(t, "/team/logos/0/href"),
+            sport: league.sport.into(),
+            league: league.id.into(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog;
+
+    fn load(league: &str, file: &str) -> Vec<Event> {
+        let path = format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR"));
+        let root = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        events(&catalog::league(league).unwrap(), &root)
+    }
+
+    #[test]
+    fn soccer() {
+        let all = load("soccer/eng.1", "espn_soccer.json");
+        let e = &all[0];
+        assert_eq!(e.status, Status::Finished);
+        assert_eq!(e.clock, "FT");
+        assert!(e.home.as_ref().unwrap().id.starts_with("soccer:"));
+        assert!(e.incidents.iter().any(|i| i.kind == "yellow" && i.player == "Jacob Greaves"));
+        let goals = |home| {
+            let is_goal = |i: &&Incident| ["goal", "own_goal", "penalty"].contains(&i.kind.as_str());
+            e.incidents.iter().filter(is_goal).filter(|i| i.home == home).count().to_string()
+        };
+        assert_eq!(goals(true), e.home.as_ref().unwrap().score);
+        assert_eq!(goals(false), e.away.as_ref().unwrap().score);
+    }
+
+    #[test]
+    fn f1_weekend() {
+        let all = load("racing/f1", "espn_f1.json");
+        let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Practice 1", "Practice 2", "Practice 3", "Qualifying", "Race"]);
+        assert_eq!(all[4].kind, "race");
+        assert_eq!(all[4].field[0].name, "Max Verstappen");
+        assert_eq!(all[4].group, "Etihad Airways Abu Dhabi Grand Prix");
+    }
+
+    #[test]
+    fn golf_scoreboard_and_leaderboard() {
+        let e = &load("golf/pga", "espn_golf_future.json")[0];
+        assert_eq!(e.status, Status::Scheduled);
+        assert_eq!(e.tbd.as_deref(), Some("2027-01-21"));
+        assert_eq!(e.last_day.as_deref(), Some("2027-01-24"));
+        let e = &load("golf/eur", "espn_golf_leaderboard.json")[0];
+        assert_eq!(e.status, Status::Finished);
+        assert_eq!(e.venue, "The Lakes GC");
+        assert!(e.field[0].pos == "1" || e.field[0].pos == "T1", "{:?}", e.field[0]);
+        assert!(e.field.windows(2).all(|w| w[0].pos.len() < 5 || !w[1].pos.is_empty()));
+    }
+
+    #[test]
+    fn tennis_and_fights() {
+        let all = load("tennis/atp", "espn_tennis.json");
+        assert_eq!(all.len(), 15);
+        let m = &all[0];
+        assert_eq!((m.home.as_ref().unwrap().score.as_str(), m.away.as_ref().unwrap().score.as_str()), ("3", "2"));
+        assert_eq!(m.away.as_ref().unwrap().periods, ["4", "4", "1", "3", "3"]);
+        let all = load("mma/ufc", "espn_mma.json");
+        assert!(all[0].field[0].name.contains(" vs "));
+    }
+
+    #[test]
+    fn golf_between_two_rounds_is_live_and_paused() {
+        let mut e = Event { sport: "golf".into(), ..Default::default() };
+        let s = serde_json::json!({"period": 2, "type": {"name": "STATUS_PLAY_COMPLETE", "state": "post", "completed": false}});
+        set_status(&mut e, &s);
+        assert_eq!((e.status, e.paused, e.clock.as_str()), (Status::Live, true, "End of round 2"));
+    }
+}

@@ -1,0 +1,18 @@
+services:
+  keascore:
+    build: .
+    image: keascore:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - keascore-data:/data
+    environment:
+      # How often to read the scores while a followed event runs. Not less than 30.
+      KEASCORE_LIVE_SECS: "60"
+      # A key of TheSportsDB. Without one, the free public key is used.
+      # KEASCORE_SPORTSDB_KEY: ""
+      RUST_LOG: "keascore=info"
+
+volumes:
+  keascore-data:

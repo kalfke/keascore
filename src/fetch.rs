@@ -1,0 +1,305 @@
+//! All requests to public sources go through here. The rules keep KeaScore a good guest:
+//!
+//! * one request at a time for each host, with a pause between two requests;
+//! * a limit for each host and day, which a restart does not reset;
+//! * ETag and Last-Modified, so an unchanged file is not sent again;
+//! * after a 429 or 403, and after repeated errors, no request to that host for a while. The
+//!   wait gets longer each time, and `Retry-After` is obeyed.
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::Utc;
+use reqwest::{StatusCode, header};
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+use tokio::sync::Mutex;
+
+use crate::db;
+
+struct Limits {
+    host: &'static str,
+    gap_ms: i64,
+    per_day: u32,
+}
+
+/// Only these hosts are ever asked.
+const HOSTS: &[Limits] = &[
+    Limits { host: "site.api.espn.com", gap_ms: 2_000, per_day: 3_000 },
+    Limits { host: "site.web.api.espn.com", gap_ms: 2_000, per_day: 500 },
+    Limits { host: "api.motogp.pulselive.com", gap_ms: 5_000, per_day: 500 },
+    // The free key allows 30 a minute. This is 8 a minute.
+    Limits { host: "www.thesportsdb.com", gap_ms: 7_500, per_day: 300 },
+    Limits { host: "raw.githubusercontent.com", gap_ms: 5_000, per_day: 60 },
+    // Logos: each is asked for once, and then kept.
+    Limits { host: "a.espncdn.com", gap_ms: 150, per_day: 2_000 },
+    Limits { host: "r2.thesportsdb.com", gap_ms: 500, per_day: 500 },
+];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostState {
+    pub day: String,
+    pub today: u32,
+    pub failures: u32,
+    pub blocked_until: i64,
+    pub last: i64,
+    pub last_error: String,
+}
+
+#[derive(Serialize)]
+pub struct HostReport {
+    pub host: &'static str,
+    pub per_day: u32,
+    #[serde(flatten)]
+    pub state: HostState,
+}
+
+pub struct Fetcher {
+    client: reqwest::Client,
+    db: SqlitePool,
+    enabled: bool,
+    hosts: HashMap<&'static str, Arc<Mutex<HostState>>>,
+    /// The last state of each host, to read while a request holds the lock.
+    seen: std::sync::Mutex<HashMap<&'static str, HostState>>,
+}
+
+/// The answer of a source that is not an error.
+pub enum Answer {
+    New(Vec<u8>),
+    /// 304: the same as the last time.
+    Unchanged,
+}
+
+impl Fetcher {
+    pub async fn new(db: SqlitePool, enabled: bool) -> Result<Self> {
+        let mut hosts = HashMap::new();
+        let mut seen = HashMap::new();
+        for l in HOSTS {
+            let state: HostState =
+                db::get(&db, &format!("host:{}", l.host)).await?.unwrap_or_default();
+            seen.insert(l.host, state.clone());
+            hosts.insert(l.host, Arc::new(Mutex::new(state)));
+        }
+        Ok(Self {
+            client: reqwest::Client::builder()
+                .user_agent("KeaScore/0.1 (personal score tracker)")
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            db,
+            enabled,
+            hosts,
+            seen: seen.into(),
+        })
+    }
+
+    pub fn report(&self) -> Vec<HostReport> {
+        let seen = self.seen.lock().unwrap();
+        HOSTS
+            .iter()
+            .map(|l| {
+                let mut state = seen[l.host].clone();
+                if state.day != today() {
+                    state.today = 0;
+                }
+                HostReport { host: l.host, per_day: l.per_day, state }
+            })
+            .collect()
+    }
+
+    /// More than 60 % of the day's limit is used: the caller must slow down.
+    pub fn is_busy(&self, host: &str) -> bool {
+        self.report().iter().any(|r| r.host == host && r.state.today * 10 > r.per_day * 6)
+    }
+
+    pub async fn json(&self, url: &str) -> Result<serde_json::Value> {
+        match self.get(url, false).await? {
+            Answer::New(b) => parse(url, &b),
+            Answer::Unchanged => bail!("{url}: unexpected 304"),
+        }
+    }
+
+    /// None if the source says that the document did not change.
+    pub async fn json_if_new(&self, url: &str) -> Result<Option<serde_json::Value>> {
+        match self.get(url, true).await? {
+            Answer::New(b) => parse(url, &b).map(Some),
+            Answer::Unchanged => Ok(None),
+        }
+    }
+
+    pub async fn get(&self, url: &str, conditional: bool) -> Result<Answer> {
+        if !self.enabled {
+            bail!("requests to sources are off (KEASCORE_FETCH)");
+        }
+        let parsed = reqwest::Url::parse(url)?;
+        let host = parsed.host_str().unwrap_or_default();
+        let limits = HOSTS
+            .iter()
+            .find(|l| l.host == host && parsed.scheme() == "https")
+            .ok_or_else(|| anyhow!("{host} is not a known source"))?;
+
+        // The lock is held during the request: one at a time for each host.
+        let mut state = self.hosts[limits.host].lock().await;
+        let now = Utc::now().timestamp_millis();
+        if state.day != today() {
+            state.day = today();
+            state.today = 0;
+        }
+        if now < state.blocked_until {
+            let s = (state.blocked_until - now) / 1000;
+            bail!("{host}: waiting {s} s after an error ({})", state.last_error);
+        }
+        if state.today >= limits.per_day {
+            bail!("{host}: the limit of {} requests a day is reached", limits.per_day);
+        }
+        let wait = state.last + limits.gap_ms - now;
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_millis(wait.min(limits.gap_ms) as u64)).await;
+        }
+
+        let tag_key = format!("etag:{url}");
+        let mut req = self.client.get(parsed.clone());
+        if conditional && let Some(tag) = db::get::<Tag>(&self.db, &tag_key).await? {
+            if let Some(v) = tag.etag {
+                req = req.header(header::IF_NONE_MATCH, v);
+            }
+            if let Some(v) = tag.modified {
+                req = req.header(header::IF_MODIFIED_SINCE, v);
+            }
+        }
+        state.today += 1;
+        let sent = async {
+            let res = req.send().await?;
+            let status = res.status();
+            let head = |n: header::HeaderName| {
+                let v = res.headers().get(n)?;
+                Some(v.to_str().ok()?.to_owned())
+            };
+            let tag = Tag { etag: head(header::ETAG), modified: head(header::LAST_MODIFIED) };
+            let retry = head(header::RETRY_AFTER);
+            let body = res.bytes().await?;
+            Ok::<_, reqwest::Error>((status, tag, retry, body))
+        }
+        .await;
+        state.last = Utc::now().timestamp_millis();
+
+        // The error text of reqwest has the URL; the key of TheSportsDB can be in it.
+        let result = match sent {
+            Err(e) => {
+                state.failed(None, e.without_url().to_string());
+                Err(anyhow!("{host}: {}", state.last_error))
+            }
+            Ok((s, tag, _, body)) if s.is_success() => {
+                state.failures = 0;
+                state.last_error.clear();
+                if conditional && (tag.etag.is_some() || tag.modified.is_some()) {
+                    db::set(&self.db, &tag_key, &tag).await?;
+                }
+                Ok(Answer::New(body.to_vec()))
+            }
+            Ok((StatusCode::NOT_MODIFIED, ..)) => {
+                state.failures = 0;
+                Ok(Answer::Unchanged)
+            }
+            Ok((s, _, retry, _)) => {
+                // Other 4xx: this one address is wrong, and the host is well.
+                if s.is_server_error()
+                    || matches!(s, StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN)
+                {
+                    let secs = retry.and_then(|r| r.parse().ok());
+                    state.failed(Some((s, secs)), format!("HTTP {s}"));
+                }
+                Err(anyhow!("{host}{}: HTTP {s}", clean_path(parsed.path())))
+            }
+        };
+        self.seen.lock().unwrap().insert(limits.host, state.clone());
+        db::set(&self.db, &format!("host:{}", limits.host), &*state).await?;
+        result
+    }
+}
+
+impl HostState {
+    fn failed(&mut self, http: Option<(StatusCode, Option<i64>)>, error: String) {
+        self.failures += 1;
+        self.last_error = error;
+        let refused = matches!(
+            http,
+            Some((StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN, _))
+        );
+        // Refused: 15 min, 30 min, 1 h ... 24 h. Other errors: 1 min, 2 min ... 1 h.
+        let (base, max) = if refused { (900, 86_400) } else { (60, 3_600) };
+        let mut secs = (base << (self.failures - 1).min(10)).min(max);
+        if let Some((_, Some(retry))) = http {
+            secs = secs.max(retry.clamp(0, 86_400));
+        }
+        self.blocked_until = Utc::now().timestamp_millis() + secs * 1000;
+        tracing::warn!("{}; next request in {secs} s", self.last_error);
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Tag {
+    etag: Option<String>,
+    modified: Option<String>,
+}
+
+fn today() -> String {
+    Utc::now().format("%Y-%m-%d").to_string()
+}
+
+/// Without the key of TheSportsDB.
+fn clean_path(path: &str) -> String {
+    match path.strip_prefix("/api/v1/json/") {
+        Some(rest) => format!("/{}", rest.split_once('/').map_or("", |r| r.1)),
+        None => path.to_owned(),
+    }
+}
+
+fn parse(url: &str, bytes: &[u8]) -> Result<serde_json::Value> {
+    let path = reqwest::Url::parse(url)?;
+    serde_json::from_slice(bytes)
+        .with_context(|| format!("{}: not valid JSON", clean_path(path.path())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_waits_longer_each_time_and_obeys_retry_after() {
+        let wait = |s: &HostState| (s.blocked_until - Utc::now().timestamp_millis()) / 1000;
+        let mut s = HostState::default();
+        s.failed(Some((StatusCode::TOO_MANY_REQUESTS, None)), "429".into());
+        assert!((890..=900).contains(&wait(&s)));
+        s.failed(Some((StatusCode::TOO_MANY_REQUESTS, Some(7200))), "429".into());
+        assert!((7190..=7200).contains(&wait(&s)));
+        for _ in 0..40 {
+            s.failed(Some((StatusCode::FORBIDDEN, None)), "403".into());
+        }
+        assert!((86_390..=86_400).contains(&wait(&s)));
+    }
+
+    #[tokio::test]
+    async fn unknown_hosts_and_plain_http_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::connect(dir.path()).await.unwrap();
+        let f = Fetcher::new(db, true).await.unwrap();
+        assert!(f.get("https://127.0.0.1/x", false).await.is_err());
+        assert!(f.get("http://site.api.espn.com/x", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_day_limit_and_a_block_send_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::connect(dir.path()).await.unwrap();
+        let full = HostState { day: today(), today: 60, ..Default::default() };
+        db::set(&db, "host:raw.githubusercontent.com", &full).await.unwrap();
+        let blocked = HostState { blocked_until: i64::MAX, ..Default::default() };
+        db::set(&db, "host:www.thesportsdb.com", &blocked).await.unwrap();
+        let f = Fetcher::new(db, true).await.unwrap();
+        let err = |r: Result<Answer>| r.err().unwrap().to_string();
+        assert!(err(f.get("https://raw.githubusercontent.com/x", false).await).contains("limit"));
+        assert!(err(f.get("https://www.thesportsdb.com/x", false).await).contains("waiting"));
+    }
+}

@@ -1,0 +1,250 @@
+package app.keascore.core
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** The JSON of the server (src/model.rs). New fields of a newer server do no harm. */
+val KeaJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    encodeDefaults = true
+}
+
+@Serializable
+enum class Status {
+    @SerialName("scheduled") SCHEDULED,
+    @SerialName("live") LIVE,
+    @SerialName("finished") FINISHED,
+    @SerialName("postponed") POSTPONED,
+    @SerialName("cancelled") CANCELLED,
+    @SerialName("removed") REMOVED,
+}
+
+@Serializable
+data class Side(
+    val id: String = "",
+    val name: String = "",
+    val short: String = "",
+    val logo: String = "",
+    val score: String = "",
+    val periods: List<String> = emptyList(),
+    val winner: Boolean = false,
+    val record: String = "",
+)
+
+@Serializable
+data class Entry(
+    val id: String = "",
+    val pos: String = "",
+    val name: String = "",
+    val flag: String = "",
+    val score: String = "",
+    val detail: String = "",
+)
+
+@Serializable
+data class Incident(val clock: String = "", val kind: String = "", val home: Boolean = false, val player: String = "")
+
+@Serializable
+data class Event(
+    val id: String,
+    val league: String = "",
+    val sport: String = "",
+    val name: String = "",
+    val start: Long = 0,
+    @SerialName("last_day") val lastDay: String? = null,
+    /** The day (YYYY-MM-DD), if the time is not known. */
+    val tbd: String? = null,
+    /** Golf: the first tee time of the next round. */
+    @SerialName("session_start") val sessionStart: Long? = null,
+    val status: Status = Status.SCHEDULED,
+    val clock: String = "",
+    val period: Long = 0,
+    val paused: Boolean = false,
+    val home: Side? = null,
+    val away: Side? = null,
+    val kind: String = "",
+    val group: String = "",
+    val round: String = "",
+    val venue: String = "",
+    val tv: String = "",
+    val field: List<Entry> = emptyList(),
+    val incidents: List<Incident> = emptyList(),
+    @SerialName("has_live") val hasLive: Boolean = false,
+    val seq: Long = 0,
+) {
+    val isGolf get() = sport == "golf"
+    val isLiveNow get() = status == Status.LIVE && !(isGolf && paused)
+
+    val title: String
+        get() = when {
+            home != null && away != null -> "${home.name} - ${away.name}"
+            group.isEmpty() || group == name -> name
+            else -> "$group - $name"
+        }
+
+    fun isFollowed(ids: Set<String>) =
+        league in ids || home?.id in ids || away?.id in ids || field.any { it.id in ids }
+}
+
+@Serializable
+data class Moment(
+    val seq: Long = 0,
+    val event: String,
+    val kind: String,
+    val title: String,
+    val text: String = "",
+    val at: Long = 0,
+)
+
+@Serializable
+data class Follow(
+    val kind: String,
+    val id: String,
+    val name: String = "",
+    val logo: String = "",
+    val sport: String = "",
+    val notify: Boolean = true,
+)
+
+@Serializable
+data class Settings(
+    val reminder: Boolean = true,
+    @SerialName("reminder_minutes") val reminderMinutes: Int = 30,
+    val start: Boolean = true,
+    val score: Boolean = true,
+    val period: Boolean = true,
+    @SerialName("red_card") val redCard: Boolean = true,
+    val leader: Boolean = true,
+    val end: Boolean = true,
+    val change: Boolean = true,
+    val practice: Boolean = false,
+    val qualifying: Boolean = true,
+) {
+    /** The switch for a moment of the server. */
+    fun allows(kind: String): Boolean = when (kind) {
+        "start" -> start
+        "score" -> score
+        "period" -> period
+        "red_card" -> redCard
+        "leader" -> leader
+        "end" -> end
+        "change" -> change
+        else -> true
+    }
+
+    /** The switches for race sessions. */
+    fun allowsSession(kind: String): Boolean = when (kind) {
+        "practice" -> practice
+        "qualifying" -> qualifying
+        else -> true
+    }
+
+    /** Something that only the server can tell, while the event runs. */
+    val wantsLive get() = start || score || period || redCard || leader || end
+}
+
+@Serializable
+data class SyncAnswer(
+    val seq: Long,
+    val rev: Long,
+    val full: Boolean,
+    val events: List<Event> = emptyList(),
+    val moments: List<Moment> = emptyList(),
+    val follows: List<Follow> = emptyList(),
+    val settings: Settings = Settings(),
+)
+
+@Serializable
+data class Me(val follows: List<Follow> = emptyList(), val settings: Settings = Settings())
+
+@Serializable
+data class Sport(val id: String, val name: String)
+
+@Serializable
+data class League(
+    val id: String,
+    val sport: String = "",
+    val name: String = "",
+    val country: String = "",
+    val rank: Int = 0,
+    val source: String = "",
+)
+
+@Serializable
+data class Catalog(val sports: List<Sport> = emptyList(), val leagues: List<League> = emptyList())
+
+@Serializable
+data class DayAnswer(val events: List<Event> = emptyList(), val live: Map<String, Int> = emptyMap())
+
+@Serializable
+data class EventAnswer(val event: Event, val weekend: List<Event> = emptyList())
+
+@Serializable
+data class Stat(val name: String, val home: String = "", val away: String = "")
+
+@Serializable
+data class Player(val name: String, val number: String = "", val position: String = "", val changed: Boolean = false)
+
+@Serializable
+data class Lineup(
+    val home: Boolean = false,
+    val formation: String = "",
+    val starters: List<Player> = emptyList(),
+    val bench: List<Player> = emptyList(),
+)
+
+@Serializable
+data class Play(
+    val clock: String = "",
+    val kind: String = "",
+    val home: Boolean = false,
+    val text: String = "",
+    val score: String = "",
+)
+
+@Serializable
+data class Details(
+    val stats: List<Stat> = emptyList(),
+    val lineups: List<Lineup> = emptyList(),
+    val plays: List<Play> = emptyList(),
+)
+
+@Serializable
+data class DetailsAnswer(val details: Details? = null)
+
+@Serializable
+data class TableRow(
+    val id: String = "",
+    val name: String = "",
+    val logo: String = "",
+    val values: List<String> = emptyList(),
+)
+
+@Serializable
+data class Table(val name: String = "", val columns: List<String> = emptyList(), val rows: List<TableRow> = emptyList())
+
+@Serializable
+data class LeagueAnswer(val events: List<Event> = emptyList(), val tables: List<Table> = emptyList())
+
+@Serializable
+data class Team(
+    val id: String,
+    val name: String = "",
+    val logo: String = "",
+    val sport: String = "",
+    val league: String = "",
+)
+
+@Serializable
+data class TeamAnswer(val team: Team, val events: List<Event> = emptyList())
+
+@Serializable
+data class SearchAnswer(val leagues: List<League> = emptyList(), val teams: List<Team> = emptyList())
+
+@Serializable
+data class Release(
+    @SerialName("version_code") val versionCode: Int,
+    @SerialName("version_name") val versionName: String = "",
+)
