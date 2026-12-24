@@ -257,7 +257,10 @@ fn golf(league: &League, e: &Value) -> Option<Event> {
     } else {
         rank_by_score(&mut out.field);
     }
-    out.session_start = tee_times.into_iter().min();
+    // While somebody plays, the players who wait are the later groups of the same round. Their
+    // tee time is not the start of a round.
+    let playing = list(c, "/competitors").iter().any(|p| text(p, "/status/type/state") == "in");
+    out.session_start = tee_times.into_iter().min().filter(|_| !playing);
     if out.status == Status::Scheduled {
         // The list has the players before the start, in no useful order.
         out.field.iter_mut().for_each(|x| x.pos.clear());
@@ -451,6 +454,22 @@ mod tests {
         assert_eq!(e.venue, "The Lakes GC");
         assert!(e.field[0].pos == "1" || e.field[0].pos == "T1", "{:?}", e.field[0]);
         assert!(e.field.windows(2).all(|w| w[0].pos.len() < 5 || !w[1].pos.is_empty()));
+    }
+
+    #[test]
+    fn a_later_group_is_not_the_start_of_a_round() {
+        let path = format!("{}/tests/data/espn_golf_leaderboard.json", env!("CARGO_MANIFEST_DIR"));
+        let mut root: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let eur = catalog::league("golf/eur").unwrap();
+        let mut set = |i: usize, state: &str, tee: &str| {
+            let s = &mut root["events"][0]["competitions"][0]["competitors"][i]["status"];
+            s["type"]["state"] = state.into();
+            s["teeTime"] = tee.into();
+            events(&eur, &root)[0].session_start
+        };
+        set(0, "pre", "2026-11-28T20:00Z");
+        assert_eq!(set(1, "pre", "2026-11-29T01:00Z"), time("2026-11-28T20:00Z"));
+        assert_eq!(set(0, "in", "2026-11-28T20:00Z"), None);
     }
 
     #[test]

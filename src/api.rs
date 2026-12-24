@@ -122,6 +122,8 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
         let ttl = match e.status {
             Status::Live => 2 * MINUTE,
             Status::Finished => 30 * DAY,
+            // The lineups come about 1 hour before the start.
+            _ if e.start - Utc::now().timestamp_millis() < 90 * MINUTE => 5 * MINUTE,
             _ => 60 * MINUTE,
         };
         let key = format!("details:{}:{:?}", e.id, e.status);

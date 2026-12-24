@@ -29,7 +29,8 @@ import kotlinx.coroutines.launch
  */
 class LiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var loop: Job? = null
+    @Volatile private var loop: Job? = null
+    @Volatile private var lastStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -38,6 +39,7 @@ class LiveService : Service() {
         // Android wants the notification in the first seconds, also if there is nothing to do.
         val notification = Notifier.live(this, lines())
         ServiceCompat.startForeground(this, Notifier.LIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        lastStart = startId
         if (loop?.isActive != true) loop = scope.launch { run() }
         return START_NOT_STICKY // the alarm or the next sync starts it again
     }
@@ -66,7 +68,10 @@ class LiveService : Service() {
             if (Notifier.allowed(this)) update()
         }
         lock.release()
-        stopSelf()
+        // With the number, Android ignores this if a new start is on its way. Without it, a start
+        // that comes at this moment would crash the app.
+        loop = null // so that this new start makes a new loop
+        stopSelf(lastStart)
     }
 
     @Suppress("MissingPermission") // the caller checks

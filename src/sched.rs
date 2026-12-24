@@ -219,9 +219,9 @@ impl Scheduler {
         // The second source, when all calendars are there
         for l in leagues.iter().filter(|l| is_followed(l, &follows)) {
             let key = format!("audit:{}", l.id);
-            let open = (l.sportsdb == 0 || sportsdb)
+            let open = (!has_second_scores(l) || sportsdb)
                 && (l.calendar.is_empty() || self.fetch.is_ready(GITHUB));
-            if (l.sportsdb > 0 || !l.calendar.is_empty())
+            if (has_second_scores(l) || !l.calendar.is_empty())
                 && open
                 && l.source != Source::SportsDb
                 && self.due(&key, DAY, now).await?
@@ -455,7 +455,7 @@ impl Scheduler {
             }
             self.apply(&ours, &theirs, "sportstimes/f1", now).await?;
         }
-        if l.sportsdb > 0 {
+        if has_second_scores(l) {
             // The followed events from yesterday to the day after tomorrow
             let mut days: Vec<_> = ours
                 .iter()
@@ -519,6 +519,11 @@ fn host(l: &League) -> &'static str {
         Source::Calendar(_) => GITHUB,
         Source::SportsDb => SPORTSDB,
     }
+}
+
+/// TheSportsDB has no tournaments of golf that can be compared.
+fn has_second_scores(l: &League) -> bool {
+    l.sportsdb > 0 && l.sport != "golf"
 }
 
 fn has_teams(l: &League) -> bool {

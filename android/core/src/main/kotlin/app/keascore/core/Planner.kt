@@ -68,11 +68,11 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
                 // The phone was off: a reminder after the start has no use.
                 What.REMINDER -> if (begin != null && begin > now) {
                     val minutes = (begin - now + MINUTE - 1) / MINUTE
-                    Notice(e.id, "reminder", e.title, "Starts in $minutes min, at ${time(begin)}", at)
+                    Notice(e.id, "reminder", e.title, "Starts in $minutes min, at ${time(begin)}${from(s, e)}", at)
                 } else {
                     null
                 }
-                What.TODAY -> Notice(e.id, "reminder", "Today: ${e.title}", "The start time is not known yet", at)
+                What.TODAY -> Notice(e.id, "reminder", "Today: ${e.title}", "The start time is not known yet${from(s, e)}", at)
                     .takeIf { now - at < 14 * HOUR }
                 What.START -> if (s.settings.start && !hasLive(e) && now - at < 30 * MINUTE) plannedStart(s, e, at) else null
             }
@@ -123,6 +123,9 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
 
     private fun startKey(e: Event) = e.id
     private fun leagueName(s: LocalState, e: Event) = s.catalog.leagues.find { it.id == e.league }?.name.orEmpty()
+
+    /** The name of an event can be only "Stage 1", so a reminder also says the league. */
+    private fun from(s: LocalState, e: Event) = leagueName(s, e).let { if (it.isEmpty()) "" else " · $it" }
     private fun at(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone)
     private fun time(ms: Long): String = at(ms).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
     private fun dateTime(ms: Long): String = at(ms).format(DateTimeFormatter.ofPattern("EEE d MMM")) + ", " + time(ms)

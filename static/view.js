@@ -70,7 +70,7 @@ export const isFollowed = (e, ids) =>
 
 /** The number in "54.3" or "12/30", for the bars of the statistics. */
 export function shares(home, away) {
-  const [h, a] = [parseFloat(home) || 0, parseFloat(away) || 0];
+  const [h, a] = [home, away].map((x) => Math.max(0, parseFloat(x) || 0));
   if (h + a <= 0) return [0, 0];
   return [Math.round((10 * h) / (h + a)), Math.round((10 * a) / (h + a))];
 }

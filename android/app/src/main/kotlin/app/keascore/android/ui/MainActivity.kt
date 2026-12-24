@@ -75,6 +75,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.net.UnknownServiceException
 
 sealed interface Screen {
     data object Matches : Screen
@@ -116,6 +117,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         null
     } catch (e: CancellationException) {
         throw e
+    } catch (_: UnknownServiceException) {
+        "Android needs an https address for the server."
     } catch (_: IOException) {
         "The server does not answer. Is the phone in the home network or on the VPN?"
     } catch (e: ApiException) {

@@ -85,7 +85,7 @@ android {
     }
 }
 
-/** Puts the signed release APK and its build information in one folder, for the server's KOPLIN_APK_DIR. */
+/** Puts the signed release APK and its build information in one folder, for the server's KEASCORE_APK_DIR. */
 abstract class PublishApk : DefaultTask() {
     @get:InputDirectory abstract val apkDir: DirectoryProperty
     @get:Input abstract val versionCode: Property<Int>

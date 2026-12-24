@@ -30,5 +30,6 @@ test("followed leagues come first, then the order of the list", () => {
 test("statistics", () => {
   assert.deepEqual(shares("60%", "40%"), [6, 4]);
   assert.deepEqual(shares("0", "0"), [0, 0]);
+  assert.deepEqual(shares("-5", "20"), [0, 10]); // rushing yards
   assert.equal(label("wonCorners"), "Won corners");
 });

@@ -49,6 +49,12 @@ class PlannerTest {
     }
 
     @Test
+    fun `a reminder says the league`() {
+        val s = state(race.copy(name = "Stage 1", group = "")).copy(catalog = Catalog(leagues = listOf(League("cal/fe", name = "Dakar Rally"))))
+        assertTrue(planner.due(s, t0 - 30 * MINUTE).single().text.endsWith(" · Dakar Rally"))
+    }
+
+    @Test
     fun `a late phone gives no reminder after the start`() {
         assertTrue(planner.due(state(game), t0 + MINUTE).isEmpty())
     }
