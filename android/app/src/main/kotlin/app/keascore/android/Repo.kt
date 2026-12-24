@@ -90,7 +90,7 @@ class Repo(private val context: Context) {
             val now = System.currentTimeMillis()
             val planner = Planner()
             val due = planner.due(s, now)
-            if (due.isNotEmpty() || now - s.handledUntil > LocalState.MINUTE) {
+            if (planner.hasPassed(s, now) || now - s.handledUntil > LocalState.MINUTE) {
                 save(planner.remember(s, due, now).copy(handledUntil = now))
             }
             show(due)

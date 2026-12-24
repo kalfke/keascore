@@ -77,7 +77,8 @@ pub fn live(e: &Event, root: &Value) -> Option<Event> {
     let mut out = e.clone();
     out.status = match text(root, "/head/session_status_id").as_str() {
         "F" => Status::Finished,
-        "N" => Status::Scheduled,
+        // Not started: the calendar knows more.
+        "N" => return None,
         _ => Status::Live,
     };
     // From now on, the timing says when the session ends.

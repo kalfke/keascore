@@ -38,6 +38,17 @@ class PlannerTest {
     }
 
     @Test
+    fun `a start without its own notification is not an alarm two times`() {
+        // The start of a live game comes from the server, so nothing is due here.
+        val s = state(game).copy(handledUntil = t0 - 10_000)
+        assertTrue(planner.due(s, t0).isEmpty())
+        assertTrue(planner.hasPassed(s, t0))
+        val after = s.copy(handledUntil = t0)
+        assertTrue(!planner.hasPassed(after, t0 + 1000))
+        assertNull(planner.next(after, t0 + 1000))
+    }
+
+    @Test
     fun `a late phone gives no reminder after the start`() {
         assertTrue(planner.due(state(game), t0 + MINUTE).isEmpty())
     }

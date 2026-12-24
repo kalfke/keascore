@@ -61,6 +61,9 @@ fn on_day(e: &Event, q: &DayQuery) -> bool {
 async fn day(State(st): State<AppState>, Query(q): Query<DayQuery>) -> ApiResult<Json<Value>> {
     let now = Utc::now().timestamp_millis();
     let inner = st.store.read().await;
+    let today = (q.from..q.to).contains(&now);
+    // A game of last night can still run after midnight.
+    let runs = |e: &Event| today && e.status == Status::Live && (now - DAY..now).contains(&e.start);
     // The number of live events, for the sports tabs
     let mut live: std::collections::HashMap<&str, usize> = Default::default();
     let mut out = Vec::new();
@@ -71,13 +74,13 @@ async fn day(State(st): State<AppState>, Query(q): Query<DayQuery>) -> ApiResult
         if e.status == Status::Live && !(e.is_golf() && e.paused) {
             *live.entry(e.sport.as_str()).or_default() += 1;
         }
-        if q.sport.as_ref().is_none_or(|s| *s == e.sport) && on_day(e, &q) {
+        if q.sport.as_ref().is_none_or(|s| *s == e.sport) && (on_day(e, &q) || runs(e)) {
             out.push(e.lite(&inner.follows));
         }
     }
     out.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
-    // Somebody looks at today, so the scores of these leagues are read more often for a while.
-    if (q.from..q.to).contains(&now) {
+    // Somebody looks at today or yesterday, so the scores of these leagues are read for a while.
+    if q.from <= now && q.to > now - DAY {
         st.sched.view(out.iter().map(|e| e.league.clone()));
     }
     Ok(Json(json!({ "events": out, "live": live })))
@@ -90,7 +93,7 @@ struct Id {
 
 async fn event(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
     let e = st.store.event(&q.id).await.ok_or(ApiError::NotFound)?;
-    if e.status == Status::Live {
+    if e.status != Status::Finished {
         st.sched.view(std::iter::once(e.league.clone()));
     }
     // The other sessions of the same race weekend
@@ -309,6 +312,12 @@ async fn follow(State(st): State<AppState>, Json(b): Json<FollowBody>) -> ApiRes
         f.name.clone_from(&t.name);
         f.logo.clone_from(&t.logo);
         f.sport.clone_from(&t.sport);
+    } else {
+        // A golf or tennis player is in no team list.
+        let events = select(&st, |e| e.has_team(&f.id)).await;
+        if let Some(t) = from_events(&f.id, &events) {
+            (f.name, f.logo, f.sport) = (t.name, t.logo, t.sport);
+        }
     }
     st.store.follow(f).await?;
     Ok(me(State(st)).await)
@@ -353,11 +362,9 @@ async fn changes(st: &AppState, q: &SyncQuery) -> Value {
     // A number from another database: start again.
     let full = q.rev != inner.rev || q.since > inner.seq || q.since == 0;
     let since = if full { 0 } else { q.since };
-    let near = |e: &Event| {
-        let last = e.end.unwrap_or(e.start);
-        last > now - 3 * DAY && e.start < now + 60 * DAY
-    };
-    // An event that moved out of the window must be sent too, so only a full answer uses it.
+    // All future events: the phone must know each one before it comes near, and an event that
+    // does not change is not sent again.
+    let near = |e: &Event| e.end.unwrap_or(e.start) > now - 3 * DAY;
     let events: Vec<Event> = inner
         .events
         .values()
@@ -365,11 +372,12 @@ async fn changes(st: &AppState, q: &SyncQuery) -> Value {
         .filter(|e| e.followed(&inner.follows))
         .map(|e| e.lite(&inner.follows))
         .collect();
+    // A change of the settings or follows must not lose a goal. A new client gets no old news.
+    let known = q.since > 0 && q.since <= inner.seq;
     let first = inner.moments.partition_point(|m| m.seq <= q.since);
     let moments: Vec<_> = inner.moments[first..]
         .iter()
-        // After a change of the follows, the old moments are not news.
-        .filter(|_| !full)
+        .filter(|_| known)
         .filter(|m| inner.events.get(&m.event).is_some_and(|e| e.followed(&inner.follows)))
         .collect();
     json!({

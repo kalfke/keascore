@@ -103,6 +103,68 @@ async fn sync_sends_only_followed_events_and_only_news() {
 }
 
 #[tokio::test]
+async fn a_change_of_the_settings_does_not_lose_a_goal() {
+    let s = Server::new().await;
+    s.put(game("espn:1", (CHELSEA, "0"), ("soccer:1", "0"), Status::Live)).await;
+    let first = s.get("/api/v1/sync").await;
+    s.put(game("espn:1", (CHELSEA, "1"), ("soccer:1", "0"), Status::Live)).await;
+    assert_eq!(s.get("/api/v1/sync").await["moments"], json!([]));
+    s.call("PUT", "/api/v1/settings", Some(json!({"end": false}))).await;
+    let news = s.get(&format!("/api/v1/sync?since={}&rev={}", first["seq"], first["rev"])).await;
+    assert_eq!((&news["full"], &news["moments"][0]["kind"]), (&json!(true), &json!("score")));
+}
+
+#[tokio::test]
+async fn a_phone_gets_far_events_too() {
+    let s = Server::new().await;
+    let far = game("espn:1", (CHELSEA, ""), ("soccer:1", ""), Status::Scheduled);
+    s.put(Event { start: now() + 200 * 86_400_000, ..far }).await;
+    assert_eq!(s.get("/api/v1/sync").await["events"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_game_that_runs_past_midnight_is_on_the_new_day() {
+    let s = Server::new().await;
+    s.put(game("espn:1", (CHELSEA, "0"), ("soccer:1", "0"), Status::Live)).await;
+    s.put(game("espn:2", (CHELSEA, "0"), ("soccer:1", "0"), Status::Finished)).await;
+    let from = now() - 1000; // midnight; both started before it
+    let v = s.get(&format!("/api/v1/day?from={from}&to={}&date=x", from + 86_400_000)).await;
+    assert_eq!(v["events"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_followed_player_has_a_sport() {
+    let s = Server::new().await;
+    let mut e = game("espn:1", ("tennis:7", ""), ("tennis:8", ""), Status::Scheduled);
+    (e.sport, e.league) = ("tennis".into(), "tennis/atp".into());
+    s.put(e).await;
+    let body = json!({"on": true, "kind": "team", "id": "tennis:7", "name": "x"});
+    let (_, me) = s.call("PUT", "/api/v1/follow", Some(body)).await;
+    let f = me["follows"].as_array().unwrap().iter().find(|f| f["id"] == "tennis:7").unwrap().clone();
+    assert_eq!(f["sport"], "tennis");
+}
+
+#[tokio::test]
+async fn a_motogp_session_does_not_run_forever() {
+    let s = Server::new().await;
+    let e = Event {
+        id: "motogp:x".into(),
+        league: "motogp/mgp".into(),
+        sport: "motorsport".into(),
+        kind: "practice".into(),
+        start: now(),
+        status: Status::Live,
+        has_live: true,
+        ..Default::default()
+    };
+    s.put(e).await;
+    s.state.store.tick(now() + 2 * 3_600_000).await.unwrap();
+    assert_eq!(s.state.store.event("motogp:x").await.unwrap().status, Status::Live);
+    s.state.store.tick(now() + 4 * 3_600_000).await.unwrap();
+    assert_eq!(s.state.store.event("motogp:x").await.unwrap().status, Status::Finished);
+}
+
+#[tokio::test]
 async fn a_waiting_phone_gets_a_goal_at_once() {
     let s = Server::new().await;
     s.put(game("espn:1", (CHELSEA, "0"), ("soccer:1", "0"), Status::Live)).await;

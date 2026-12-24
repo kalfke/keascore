@@ -74,7 +74,7 @@ async function api(path, body) {
 
 // ----- State -----
 
-const state = { sports: [], leagues: [], follows: [], settings: {}, day: new Date(), sport: "all", filter: "all", live: {} };
+const state = { sports: [], leagues: [], follows: [], settings: {}, day: null, sport: "all", filter: "all", live: {} };
 const ids = () => new Set(state.follows.map((f) => f.id));
 const league = (id) => state.leagues.find((l) => l.id === id) ?? { id, name: id, sport: "", country: "" };
 const setMe = (me) => ((state.follows = me.follows), (state.settings = me.settings));
@@ -154,7 +154,8 @@ const empty = (text) => h("p", { className: "card empty" }, text);
 // ----- Pages: each returns the content of <main> -----
 
 async function matchesPage() {
-  const from = addDays(state.day, 0);
+  const day = state.day ?? new Date(); // null: today, also after midnight
+  const from = addDays(day, 0);
   const query = new URLSearchParams({ from: +from, to: +addDays(from, 1), date: isoDate(from) });
   const data = await api(`day?${query}`);
   state.live = data.live;
@@ -165,10 +166,10 @@ async function matchesPage() {
   ]);
 
   const mine = ids();
-  const setDay = (d) => () => ((state.day = d), show());
   const today = isoDate(new Date());
+  const setDay = (d) => () => ((state.day = isoDate(d) === today ? null : d), show());
   const strip = [-3, -2, -1, 0, 1, 2, 3].map((n) => {
-    const d = addDays(state.day, n);
+    const d = addDays(day, n);
     const name = isoDate(d) === today ? "Today" : d.toLocaleDateString([], { weekday: "short" });
     return h("button", { type: "button", onclick: setDay(d), "aria-current": n === 0 && "date", "aria-label": d.toDateString() }, name, h("b", {}, String(d.getDate())));
   });
@@ -178,14 +179,14 @@ async function matchesPage() {
   if (state.filter === "mine") events = events.filter((e) => isFollowed(e, mine));
   return [
     h("div", { className: "card days" },
-      h("button", { className: "step", type: "button", "aria-label": "One week back", onclick: setDay(addDays(state.day, -7)) }, icon("left")),
+      h("button", { className: "step", type: "button", "aria-label": "One week back", onclick: setDay(addDays(day, -7)) }, icon("left")),
       h("div", { className: "strip" }, strip),
-      h("button", { className: "step", type: "button", "aria-label": "One week on", onclick: setDay(addDays(state.day, 7)) }, icon("right"))),
+      h("button", { className: "step", type: "button", "aria-label": "One week on", onclick: setDay(addDays(day, 7)) }, icon("right"))),
     chips([
       { name: "All", on: state.filter === "all", go: filter("all") },
       { name: "Live", on: state.filter === "live", go: filter("live") },
       { name: "Favorites", icon: "star", on: state.filter === "mine", go: filter("mine") },
-      isoDate(state.day) !== today && { name: "Today", go: setDay(new Date()) },
+      isoDate(day) !== today && { name: "Today", go: setDay(new Date()) },
     ].filter(Boolean)),
     ...(events.length ? groups(events) : [empty(state.filter === "live" ? "No live events now." : "No events on this day.")]),
   ];

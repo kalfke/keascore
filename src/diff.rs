@@ -125,7 +125,8 @@ pub fn moments(old: &Event, new: &Event, now: i64) -> Vec<Moment> {
     if new.sport != "basketball"
         && new.sport != "tennis"
         && new.has_live
-        && (is_live || ended)
+        // Not the full score of a game that ended while the server was off
+        && (is_live || ended && was_live)
         && let (Some(h), Some(a), Some(oh), Some(oa)) = (&new.home, &new.away, &old.home, &old.away)
     {
         for (side, before, home) in [(h, oh, true), (a, oa, false)] {
@@ -322,6 +323,8 @@ mod tests {
         let old = game(Status::Scheduled, "0", "0");
         let new = game(Status::Finished, "2", "1");
         assert!(moments(&old, &new, new.start + 3 * 86_400_000).is_empty());
+        let m = kinds(&old, new);
+        assert_eq!(m.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["end"]);
     }
 
     #[test]

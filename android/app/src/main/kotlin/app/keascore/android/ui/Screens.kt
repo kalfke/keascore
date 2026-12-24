@@ -109,13 +109,15 @@ private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events
 
 @Composable
 fun MatchesScreen(state: LocalState, model: AppModel) {
-    var epochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
+    // Null: today, also when the app stays open after midnight.
+    var picked by rememberSaveable { mutableStateOf<Long?>(null) }
     var sport by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableIntStateOf(0) }
-    val day = LocalDate.ofEpochDay(epochDay)
     val today = LocalDate.now()
+    val day = picked?.let(LocalDate::ofEpochDay) ?: today
+    val pick = { d: LocalDate -> picked = d.toEpochDay().takeIf { d != today } }
     val (from, to, date) = Planner().day(day)
-    val loaded = load(model, epochDay, every = 30_000) { it.day(from, to, date) }
+    val loaded = load(model, day, every = 30_000) { it.day(from, to, date) }
 
     // With no server, the copy on the phone has the followed events.
     val offline = state.events.values.filter {
@@ -133,12 +135,12 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
         item {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ epochDay -= 7 }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "One week back", tint = Kea.colors.dim) }
+                    IconButton({ pick(day.minusDays(7)) }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "One week back", tint = Kea.colors.dim) }
                     for (d in (-3L..3L).map(day::plusDays)) {
                         val color = if (d == day) Kea.colors.accent else Kea.colors.text
                         Column(
                             Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (d == day) Kea.colors.accentSoft else Kea.colors.card)
-                                .clickable { epochDay = d.toEpochDay() }.padding(vertical = 7.dp),
+                                .clickable { pick(d) }.padding(vertical = 7.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             val name = if (d == today) "Today" else d.format(DateTimeFormatter.ofPattern("EEE"))
@@ -146,13 +148,13 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
                             Text("${d.dayOfMonth}", color = color, fontWeight = FontWeight.Bold)
                         }
                     }
-                    IconButton({ epochDay += 7 }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "One week on", tint = Kea.colors.dim) }
+                    IconButton({ pick(day.plusDays(7)) }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "One week on", tint = Kea.colors.dim) }
                 }
             }
         }
         item {
             val names = listOf("All", "Live", "Favorites") + if (day != today) listOf("Today") else emptyList()
-            Chips(names.mapIndexed { i, n -> n to (i == filter) }) { if (it == 3) epochDay = today.toEpochDay() else filter = it }
+            Chips(names.mapIndexed { i, n -> n to (i == filter) }) { if (it == 3) picked = null else filter = it }
         }
         problem(loaded.error)
         if (events.isEmpty() && (answer != null || loaded.error != null)) {

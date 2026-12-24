@@ -47,10 +47,12 @@ class LiveService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "keascore:live")
             .apply { setReferenceCounted(false) }
         wakeLock = lock
+        var pause = 30_000L
         while (active().isNotEmpty()) {
-            lock.acquire(3 * LocalState.MINUTE) // again in each turn, so it cannot stay forever
+            lock.acquire(8 * LocalState.MINUTE) // again in each turn, so it cannot stay forever
             try {
                 repo.sync(waitSeconds = 50)
+                pause = 30_000L
                 repo.wake()
             } catch (e: CancellationException) {
                 throw e
@@ -58,7 +60,8 @@ class LiveService : Service() {
                 Log.i(Repo.TAG, "No live scores: $e")
                 repo.announceWithoutServer()
                 repo.wake()
-                delay(30_000)
+                delay(pause)
+                pause = minOf(2 * pause, 5 * LocalState.MINUTE) // out of the home network, for example
             }
             if (Notifier.allowed(this)) update()
         }

@@ -113,6 +113,15 @@ impl Fetcher {
         self.report().iter().any(|r| r.host == host && r.state.today * 10 > r.per_day * 6)
     }
 
+    /// False while the host has a pause after an error, or when its limit of the day is used.
+    /// The caller then keeps its job for later.
+    pub fn is_ready(&self, host: &str) -> bool {
+        let now = Utc::now().timestamp_millis();
+        let blocked =
+            |r: &HostReport| now < r.state.blocked_until || r.state.today >= r.per_day;
+        !self.report().iter().any(|r| r.host == host && blocked(r))
+    }
+
     pub async fn json(&self, url: &str) -> Result<serde_json::Value> {
         match self.get(url, false).await? {
             Answer::New(b) => parse(url, &b),
@@ -301,5 +310,7 @@ mod tests {
         let err = |r: Result<Answer>| r.err().unwrap().to_string();
         assert!(err(f.get("https://raw.githubusercontent.com/x", false).await).contains("limit"));
         assert!(err(f.get("https://www.thesportsdb.com/x", false).await).contains("waiting"));
+        assert!(!f.is_ready("raw.githubusercontent.com") && !f.is_ready("www.thesportsdb.com"));
+        assert!(f.is_ready("site.api.espn.com"));
     }
 }

@@ -56,6 +56,9 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
         return items(s).map { it.at }.filter { it > after }.minOrNull()
     }
 
+    /** True if an item came since the last time, also one that needs no notification. */
+    fun hasPassed(s: LocalState, now: Long): Boolean = items(s).any { it.at > s.handledUntil && it.at <= now }
+
     /** What is due now. The start of an event with live data comes from the server; see [live]. */
     fun due(s: LocalState, now: Long): List<Notice> = items(s)
         .filter { it.at > s.handledUntil && it.at <= now }

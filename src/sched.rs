@@ -100,10 +100,16 @@ impl Scheduler {
                 let Some(league) = catalog::league(&e.league) else { continue };
                 let Some(job) = live_job(&league, e) else { continue };
                 let base = self.config.live_interval.as_millis() as i64;
+                // Long after the start, only the result is missing.
+                let late = match e.status {
+                    Status::Live => 12 * HOUR,
+                    _ => 5 * HOUR,
+                };
                 let every = match &job {
                     // One leaderboard changes slowly.
                     Live::Golf(..) if in_play(e, now) => 5 * base,
                     Live::Golf(..) => HOUR,
+                    _ if now > e.start + late => HOUR,
                     _ if e.kind == "practice" => 5 * base,
                     _ if !followed || e.sport == "tennis" => 3 * base,
                     _ => base,
@@ -175,8 +181,11 @@ impl Scheduler {
         // On the first start, the followed leagues come first.
         leagues.sort_by_key(|l| (!is_followed(l, &follows), l.rank));
 
+        // A job whose host has a pause stays due. The others go on.
+        let ready = |l: &League| self.fetch.is_ready(host(l));
+
         // Each file of a class covers all three.
-        for l in &leagues {
+        for l in leagues.iter().filter(|l| ready(l)) {
             let every = if is_followed(l, &follows) { 12 * HOUR } else { DAY };
             let key = match l.source {
                 Source::MotoGp(_) => "cal:motogp".to_owned(),
@@ -184,48 +193,57 @@ impl Scheduler {
             };
             let every = if self.needs_result(l, &follows, now).await { HOUR } else { every };
             if self.due(&key, every, now).await? {
-                self.report(&key, self.load(l).await);
+                self.finish(&key, every, self.load(l).await).await?;
                 return Ok(true);
             }
         }
-        for f in follows.iter().filter_map(|f| f.id.strip_prefix("sdb:")) {
+        let sportsdb = self.fetch.is_ready(SPORTSDB);
+        for f in follows.iter().filter_map(|f| f.id.strip_prefix("sdb:")).filter(|_| sportsdb) {
             let key = format!("team:{f}");
             if self.due(&key, DAY, now).await? {
-                self.report(&key, self.load_team(f).await);
+                self.finish(&key, DAY, self.load_team(f).await).await?;
                 return Ok(true);
             }
         }
-        for l in leagues.iter().filter(|l| l.source == Source::Espn && has_teams(l)) {
+        for l in leagues.iter().filter(|l| l.source == Source::Espn && has_teams(l) && ready(l)) {
             let key = format!("teams:{}", l.id);
             if self.due(&key, 14 * DAY, now).await? {
                 let done = async {
                     let root = self.fetch.json(&espn::teams_url(l.id)).await?;
                     self.store.add_teams(espn::teams(l, &root)).await
                 };
-                self.report(&key, done.await);
+                self.finish(&key, 14 * DAY, done.await).await?;
                 return Ok(true);
             }
         }
         // The second source, when all calendars are there
         for l in leagues.iter().filter(|l| is_followed(l, &follows)) {
             let key = format!("audit:{}", l.id);
+            let open = (l.sportsdb == 0 || sportsdb)
+                && (l.calendar.is_empty() || self.fetch.is_ready(GITHUB));
             if (l.sportsdb > 0 || !l.calendar.is_empty())
+                && open
                 && l.source != Source::SportsDb
                 && self.due(&key, DAY, now).await?
             {
-                self.report(&key, self.cross_check(l, &follows, now).await);
+                self.finish(&key, DAY, self.cross_check(l, &follows, now).await).await?;
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn report(&self, key: &str, result: Result<()>) {
+    /// A job that failed comes again in 1 hour, and not only after its full time.
+    async fn finish(&self, key: &str, every: i64, result: Result<()>) -> Result<()> {
         match result {
             Ok(()) => tracing::debug!("{key}: done"),
-            // Not again before the next turn: a wrong address does not get better in a minute.
-            Err(e) => tracing::warn!("{key}: {e:#}"),
+            Err(e) => {
+                tracing::warn!("{key}: {e:#}");
+                let last = Utc::now().timestamp_millis() - every + HOUR.min(every);
+                db::set(&self.store.db, &format!("at:{key}"), &last).await?;
+            }
         }
+        Ok(())
     }
 
     /// True if `every` ms passed since the last time. Then the time starts again.
@@ -307,10 +325,14 @@ impl Scheduler {
     async fn load_sportsdb(&self, l: &League) -> Result<()> {
         let now = Utc::now().timestamp_millis();
         let n = l.sportsdb;
-        if self.due(&format!("season:{}", l.id), 7 * DAY, now).await? {
-            let season = sportsdb::season(l, Utc::now().date_naive());
-            let root = self.sportsdb(Call::Season(n, &season)).await?;
-            self.save_calendar(sportsdb::events(l, &root)).await?;
+        let key = format!("season:{}", l.id);
+        if self.due(&key, 7 * DAY, now).await? {
+            let done = async {
+                let season = sportsdb::season(l, Utc::now().date_naive());
+                let root = self.sportsdb(Call::Season(n, &season)).await?;
+                self.save_calendar(sportsdb::events(l, &root)).await
+            };
+            self.finish(&key, 7 * DAY, done.await).await?;
         }
         let next = self.sportsdb(Call::Next(n)).await?;
         self.save_calendar(sportsdb::events(l, &next)).await?;
@@ -372,8 +394,9 @@ impl Scheduler {
         Ok(())
     }
 
-    /// A calendar has old data for a golf tournament that runs: the leaderboard is better.
+    /// A calendar can have old data for an event that runs: the live scores are better.
     async fn save_calendar(&self, mut events: Vec<Event>) -> Result<()> {
+        let now = Utc::now().timestamp_millis();
         {
             let inner = self.store.read().await;
             events.retain_mut(|e| {
@@ -390,7 +413,12 @@ impl Scheduler {
                 if old.has_live && !e.has_live {
                     return false;
                 }
-                !(e.is_golf() && old.status == Status::Live && e.status == Status::Live)
+                let runs = old.has_live && old.status == Status::Live;
+                // A game that stopped can get a new day.
+                let stale = e.status == Status::Live || e.status == Status::Scheduled && e.start <= now;
+                // When nobody looks at the event, there are no live scores.
+                let unseen = !e.is_golf() && now > old.start + 12 * HOUR;
+                !(runs && stale) || unseen
             });
         }
         self.save(events).await
@@ -480,6 +508,19 @@ fn calendar_years(today: chrono::NaiveDate) -> Vec<i32> {
     if today.month() >= 11 { vec![y, y + 1] } else { vec![y] }
 }
 
+const SPORTSDB: &str = "www.thesportsdb.com";
+const GITHUB: &str = "raw.githubusercontent.com";
+
+/// The host of the calendar of a league.
+fn host(l: &League) -> &'static str {
+    match l.source {
+        Source::Espn => "site.api.espn.com",
+        Source::MotoGp(_) => "api.motogp.pulselive.com",
+        Source::Calendar(_) => GITHUB,
+        Source::SportsDb => SPORTSDB,
+    }
+}
+
 fn has_teams(l: &League) -> bool {
     !matches!(l.sport, "golf" | "motorsport" | "tennis" | "mma")
 }
@@ -506,9 +547,9 @@ fn is_hot(e: &Event, now: i64) -> bool {
             (e.start - 30 * HOUR..last_day + 36 * HOUR).contains(&now)
         }
         _ if e.tbd.is_some() => false,
-        Status::Live => now < e.start + 12 * HOUR,
-        // A late start
-        Status::Scheduled => (e.start - 2 * MINUTE..e.start + 5 * HOUR).contains(&now),
+        // After some hours, this is only for the result; see `live`.
+        Status::Live => now < e.start + 36 * HOUR,
+        Status::Scheduled => (e.start - 2 * MINUTE..e.start + 36 * HOUR).contains(&now),
     }
 }
 
@@ -572,13 +613,56 @@ mod tests {
         assert!(missing_days(&full[..500], d(1, 1), d(1, 20)).is_empty());
     }
 
+    async fn scheduler(dir: &std::path::Path) -> Scheduler {
+        let data = dir.display().to_string();
+        let config = Config::from_lookup(|n| match n {
+            "KEASCORE_DATA_DIR" => Some(data.clone()),
+            "KEASCORE_FETCH" => Some("false".into()),
+            _ => None,
+        });
+        let db = db::connect(dir).await.unwrap();
+        let store = Arc::new(Store::open(db.clone(), Utc::now().timestamp_millis()).await.unwrap());
+        let fetch = Arc::new(Fetcher::new(db, false).await.unwrap());
+        Scheduler::new(store, fetch, Arc::new(config.unwrap()))
+    }
+
+    #[tokio::test]
+    async fn a_failed_calendar_comes_again_in_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scheduler(dir.path()).await;
+        let now = Utc::now().timestamp_millis();
+        // All requests fail here. The first job is a followed league: 12 hours if it works.
+        assert!(s.calendar(now).await.unwrap());
+        let sql = "SELECT key FROM kv WHERE key LIKE 'at:cal:%'";
+        let key: String = sqlx::query_scalar(sql).fetch_one(&s.store.db).await.unwrap();
+        let key = key.trim_start_matches("at:");
+        assert!(!s.due(key, 12 * HOUR, now + 50 * MINUTE).await.unwrap());
+        assert!(s.due(key, 12 * HOUR, now + 61 * MINUTE).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_old_calendar_does_not_stop_a_running_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scheduler(dir.path()).await;
+        let now = Utc::now().timestamp_millis();
+        let game = |status, start| Event { status, ..soccer("espn:1", "soccer/eng.1", start) };
+        s.save(vec![game(Status::Live, now - HOUR)]).await.unwrap();
+        s.save_calendar(vec![game(Status::Scheduled, now - HOUR)]).await.unwrap();
+        assert_eq!(s.store.event("espn:1").await.unwrap().status, Status::Live);
+        // Stopped, and moved to tomorrow
+        s.save_calendar(vec![game(Status::Scheduled, now + DAY)]).await.unwrap();
+        assert_eq!(s.store.event("espn:1").await.unwrap().status, Status::Scheduled);
+    }
+
     #[test]
     fn only_running_events_are_hot() {
         let t = 1_798_288_200_000;
         let mut e = soccer("espn:1", "soccer/eng.1", t);
         assert!(!is_hot(&e, t - HOUR));
         assert!(is_hot(&e, t + MINUTE));
-        assert!(!is_hot(&e, t + 6 * HOUR));
+        // Somebody can want the result of last night.
+        assert!(is_hot(&e, t + 20 * HOUR));
+        assert!(!is_hot(&e, t + 40 * HOUR));
         e.status = Status::Live;
         assert!(is_hot(&e, t + 6 * HOUR));
         e.status = Status::Finished;

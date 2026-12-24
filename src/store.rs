@@ -165,14 +165,22 @@ impl Store {
         Ok(n)
     }
 
-    /// Events with no live source: the clock says if they run.
+    /// Events with no live source: the clock says if they run. MotoGP has live timing for the
+    /// current session only. If the next session starts before its end was read, nobody sends the end.
     pub async fn tick(&self, now: i64) -> Result<()> {
         let due: Vec<Event> = {
             let inner = self.inner.read().await;
             let by_clock = inner.events.values().filter(|e| {
                 !e.has_live && e.tbd.is_none() && matches!(e.status, Status::Scheduled | Status::Live)
             });
+            let forgotten = inner.events.values().filter(|e| {
+                e.has_live
+                    && e.status == Status::Live
+                    && e.league.starts_with("motogp/")
+                    && now > e.start + e.usual_length_ms() + DAY / 12
+            });
             by_clock
+                .chain(forgotten)
                 .filter_map(|e| {
                     let status = status_by_clock(e, now);
                     (status != e.status).then(|| Event { status, ..(**e).clone() })
