@@ -32,9 +32,9 @@ impl Config {
         let data_dir = PathBuf::from(var("KEASCORE_DATA_DIR").unwrap_or_else(|| "./data".into()));
         let bind = var("KEASCORE_BIND").unwrap_or_else(|| "0.0.0.0:8080".into());
         let live = var("KEASCORE_LIVE_SECS").unwrap_or_else(|| "60".into());
-        let live: u64 = live
-            .parse()
-            .with_context(|| format!("KEASCORE_LIVE_SECS: expected a whole number, got {live:?}"))?;
+        let live: u64 = live.parse().with_context(|| {
+            format!("KEASCORE_LIVE_SECS: expected a whole number, got {live:?}")
+        })?;
         // Less than 30 s is not polite to the sources.
         if !(30..=3600).contains(&live) {
             bail!("KEASCORE_LIVE_SECS: expected 30..=3600, got {live}");

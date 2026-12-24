@@ -242,9 +242,3 @@ data class TeamAnswer(val team: Team, val events: List<Event> = emptyList())
 
 @Serializable
 data class SearchAnswer(val leagues: List<League> = emptyList(), val teams: List<Team> = emptyList())
-
-@Serializable
-data class Release(
-    @SerialName("version_code") val versionCode: Int,
-    @SerialName("version_name") val versionName: String = "",
-)

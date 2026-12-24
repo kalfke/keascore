@@ -5,21 +5,18 @@ use axum::{
     extract::{Query, State},
     routing::{get, put},
 };
-use chrono::Utc;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
     AppState, audit,
     catalog::{self, Source},
+    clock::{self, DAY, MINUTE},
     db,
     error::{ApiError, ApiResult},
     model::{Event, Follow, Settings, Status, Team},
     sources::{details as espn_details, espn},
 };
-
-const MINUTE: i64 = 60_000;
-const DAY: i64 = 24 * 60 * MINUTE;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -59,7 +56,7 @@ fn on_day(e: &Event, q: &DayQuery) -> bool {
 }
 
 async fn day(State(st): State<AppState>, Query(q): Query<DayQuery>) -> ApiResult<Json<Value>> {
-    let now = Utc::now().timestamp_millis();
+    let now = clock::now();
     let inner = st.store.read().await;
     let today = (q.from..q.to).contains(&now);
     // A game of last night can still run after midnight.
@@ -102,13 +99,18 @@ async fn event(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Jso
         .events
         .values()
         .filter(|x| !e.group.is_empty() && x.sport == "motorsport")
-        .filter(|x| x.league == e.league && x.group == e.group && (x.start - e.start).abs() < 8 * DAY)
+        .filter(|x| {
+            x.league == e.league && x.group == e.group && (x.start - e.start).abs() < 8 * DAY
+        })
         .map(|x| &**x)
         .collect();
     weekend.sort_by_key(|x| x.start);
     let weekend: Vec<Event> = weekend
         .into_iter()
-        .map(|x| Event { field: vec![], ..x.clone() })
+        .map(|x| Event {
+            field: vec![],
+            ..x.clone()
+        })
         .collect();
     Ok(Json(json!({ "event": *e, "weekend": weekend })))
 }
@@ -123,7 +125,7 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
             Status::Live => 2 * MINUTE,
             Status::Finished => 30 * DAY,
             // The lineups come about 1 hour before the start.
-            _ if e.start - Utc::now().timestamp_millis() < 90 * MINUTE => 5 * MINUTE,
+            _ if e.start - clock::now() < 90 * MINUTE => 5 * MINUTE,
             _ => 60 * MINUTE,
         };
         let key = format!("details:{}:{:?}", e.id, e.status);
@@ -152,7 +154,7 @@ where
         value: T,
     }
     let key = format!("cache:{key}");
-    let now = Utc::now().timestamp_millis();
+    let now = clock::now();
     let kept: Option<Kept<T>> = db::get(&st.store.db, &key).await?;
     match kept {
         Some(k) if now - k.at < ttl => Ok(k.value),
@@ -162,14 +164,18 @@ where
                 db::set(&st.store.db, &key, &kept).await?;
                 Ok(kept.value)
             }
-            Err(e) => old.map(|k| k.value).ok_or_else(|| ApiError::Source(format!("{e:#}"))),
+            Err(e) => old
+                .map(|k| k.value)
+                .ok_or_else(|| ApiError::Source(format!("{e:#}"))),
         },
     }
 }
 
 async fn leagues() -> Json<Value> {
-    let sports: Vec<_> =
-        catalog::SPORTS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+    let sports: Vec<_> = catalog::SPORTS
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
     let leagues: Vec<_> = catalog::leagues().map(|l| l.info()).collect();
     Json(json!({ "sports": sports, "leagues": leagues }))
 }
@@ -191,7 +197,9 @@ async fn league(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Js
         };
     }
     let events = select(&st, |e| e.league == l.id).await;
-    Ok(Json(json!({ "league": l.info(), "events": events, "tables": tables })))
+    Ok(Json(
+        json!({ "league": l.info(), "events": events, "tables": tables }),
+    ))
 }
 
 async fn team(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
@@ -216,7 +224,11 @@ fn from_events(id: &str, events: &[Event]) -> Option<Team> {
     events.iter().find_map(|e| {
         let sides = [&e.home, &e.away].into_iter().flatten();
         let side = sides.filter(|s| s.id == id).map(|s| (&s.name, &s.logo));
-        let entry = e.field.iter().filter(|x| x.id == id).map(|x| (&x.name, &x.flag));
+        let entry = e
+            .field
+            .iter()
+            .filter(|x| x.id == id)
+            .map(|x| (&x.name, &x.flag));
         let (name, logo) = side.chain(entry).next()?;
         Some(Team {
             id: id.into(),
@@ -232,7 +244,10 @@ fn from_events(id: &str, events: &[Event]) -> Option<Team> {
 /// Events in time order, without the bottom of the leaderboards.
 async fn select(st: &AppState, want: impl Fn(&Event) -> bool) -> Vec<Event> {
     let inner = st.store.read().await;
-    let found = inner.events.values().filter(|e| e.status != Status::Removed && want(e));
+    let found = inner
+        .events
+        .values()
+        .filter(|e| e.status != Status::Removed && want(e));
     let mut out: Vec<Event> = found.map(|e| e.lite(&inner.follows)).collect();
     out.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
     out
@@ -243,7 +258,10 @@ struct SearchQuery {
     q: String,
 }
 
-async fn search(State(st): State<AppState>, Query(q): Query<SearchQuery>) -> ApiResult<Json<Value>> {
+async fn search(
+    State(st): State<AppState>,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<Json<Value>> {
     let want = q.q.trim().to_lowercase();
     if want.chars().count() < 2 {
         return Err(ApiError::BadRequest("write 2 letters or more".into()));
@@ -261,7 +279,10 @@ async fn search(State(st): State<AppState>, Query(q): Query<SearchQuery>) -> Api
         .map(|t| (t.id.clone(), t.clone()))
         .collect();
     for e in inner.events.values() {
-        let sides = [&e.home, &e.away].into_iter().flatten().map(|s| (&s.id, &s.name, &s.logo));
+        let sides = [&e.home, &e.away]
+            .into_iter()
+            .flatten()
+            .map(|s| (&s.id, &s.name, &s.logo));
         for (id, name, logo) in sides.chain(e.field.iter().map(|x| (&x.id, &x.name, &x.flag))) {
             if id.is_empty() || teams.contains_key(id) || !name.to_lowercase().contains(&want) {
                 continue;
@@ -280,7 +301,13 @@ async fn search(State(st): State<AppState>, Query(q): Query<SearchQuery>) -> Api
         }
     }
     let mut teams: Vec<Team> = teams.into_values().collect();
-    teams.sort_by_key(|t| (!t.name.to_lowercase().starts_with(&want), t.name.len(), t.id.clone()));
+    teams.sort_by_key(|t| {
+        (
+            !t.name.to_lowercase().starts_with(&want),
+            t.name.len(),
+            t.id.clone(),
+        )
+    });
     teams.truncate(50);
     Ok(Json(json!({ "leagues": leagues, "teams": teams })))
 }
@@ -325,11 +352,28 @@ async fn follow(State(st): State<AppState>, Json(b): Json<FollowBody>) -> ApiRes
     Ok(me(State(st)).await)
 }
 
-async fn settings(State(st): State<AppState>, Json(s): Json<Settings>) -> ApiResult<Json<Value>> {
-    if !(5..=24 * 60).contains(&s.reminder_minutes) {
-        return Err(ApiError::BadRequest("reminder_minutes: expected 5 to 1440".into()));
-    }
-    st.store.set_settings(s).await?;
+/// Changes only the fields in the body. A client with old data must not undo the change of
+/// another client.
+async fn settings(
+    State(st): State<AppState>,
+    Json(change): Json<serde_json::Map<String, Value>>,
+) -> ApiResult<Json<Value>> {
+    let bad = |e: serde_json::Error| ApiError::BadRequest(format!("settings: {e}"));
+    st.store
+        .change_settings(|old| {
+            let mut all = serde_json::to_value(old).map_err(anyhow::Error::from)?;
+            for (k, v) in change {
+                all[k] = v;
+            }
+            let new: Settings = serde_json::from_value(all).map_err(bad)?;
+            if !(5..=24 * 60).contains(&new.reminder_minutes) {
+                return Err(ApiError::BadRequest(
+                    "reminder_minutes: expected 5 to 1440".into(),
+                ));
+            }
+            Ok(new)
+        })
+        .await?;
     Ok(me(State(st)).await)
 }
 
@@ -351,15 +395,21 @@ async fn sync(State(st): State<AppState>, Query(q): Query<SyncQuery>) -> Json<Va
     loop {
         let answer = changes(&st, &q).await;
         let empty = answer["full"] == false
-            && ["events", "moments"].iter().all(|k| answer[k].as_array().is_none_or(Vec::is_empty));
-        if !empty || tokio::time::timeout_at(deadline, news.changed()).await.is_err() {
+            && ["events", "moments"]
+                .iter()
+                .all(|k| answer[k].as_array().is_none_or(Vec::is_empty));
+        if !empty
+            || tokio::time::timeout_at(deadline, news.changed())
+                .await
+                .is_err()
+        {
             return Json(answer);
         }
     }
 }
 
 async fn changes(st: &AppState, q: &SyncQuery) -> Value {
-    let now = Utc::now().timestamp_millis();
+    let now = clock::now();
     let inner = st.store.read().await;
     // A number from another database: start again.
     let full = q.rev != inner.rev || q.since > inner.seq || q.since == 0;
@@ -380,7 +430,12 @@ async fn changes(st: &AppState, q: &SyncQuery) -> Value {
     let moments: Vec<_> = inner.moments[first..]
         .iter()
         .filter(|_| known)
-        .filter(|m| inner.events.get(&m.event).is_some_and(|e| e.followed(&inner.follows)))
+        .filter(|m| {
+            inner
+                .events
+                .get(&m.event)
+                .is_some_and(|e| e.followed(&inner.follows))
+        })
         .collect();
     json!({
         "seq": inner.seq,

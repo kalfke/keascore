@@ -3,7 +3,6 @@ package app.keascore.android.ui
 import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.content.Intent
-import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
 import android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
@@ -53,8 +52,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.keascore.android.BuildConfig
 import app.keascore.core.Api
@@ -63,7 +64,6 @@ import app.keascore.core.Event
 import app.keascore.core.Follow
 import app.keascore.core.LocalState
 import app.keascore.core.Planner
-import app.keascore.core.Release
 import app.keascore.core.Settings
 import app.keascore.core.Side
 import app.keascore.core.Status
@@ -543,7 +543,7 @@ private val TOGGLES = listOf(
 fun NotificationsScreen(state: LocalState, model: AppModel) {
     val context = LocalContext.current
     TopBar(model, listOf("Notifications" to 0), 0)
-    val release: Release? = load(model, "release") { api -> runCatching { api.release() }.getOrNull() }.value
+    val update by model.updates.state.collectAsStateWithLifecycle()
     val s = state.settings
     Page {
         item {
@@ -573,23 +573,30 @@ fun NotificationsScreen(state: LocalState, model: AppModel) {
                     Text("Sounds of the notification types")
                 }
                 if (!power.isIgnoringBatteryOptimizations(context.packageName)) {
-                    TextButton({ context.startActivity(Intent(ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))) }) {
+                    TextButton({ context.startActivity(Intent(ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())) }) {
                         Text("Allow live scores while the phone sleeps")
                     }
                 }
-                if (release != null && release.versionCode > BuildConfig.VERSION_CODE) {
-                    TextButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(model.repo.api?.apkUrl))) }) {
-                        Text("Download version ${release.versionName}")
-                    }
+                val release = update.release
+                TextButton(model.updates::checkNow) {
+                    Text(if (release != null) "Update to ${release.versionName}" else "Check for a new version of the app")
+                }
+                val updateText = when {
+                    update.checking -> "Checking…"
+                    update.progress != null -> "Downloading…"
+                    update.error != null -> update.error
+                    update.upToDate -> "This is the newest version."
+                    else -> null
                 }
                 val alarms = context.getSystemService(AlarmManager::class.java)
                 val exact = android.os.Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
                 val next = Planner().next(state, System.currentTimeMillis())
                 val facts = listOfNotNull(
+                    updateText,
                     "Server: ${state.server}",
                     if (state.lastSync > 0) "Last sync: ${shortDay(local(state.lastSync).toLocalDate())}, ${clock(state.lastSync)}" else "No sync yet",
                     next?.let { "Next alarm: ${shortDay(local(it).toLocalDate())}, ${clock(it)}" + if (exact) "" else " (not exact)" },
-                    "Version ${BuildConfig.VERSION_NAME}",
+                    "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT}, ${BuildConfig.BUILT_AT.take(10)})",
                 )
                 facts.forEach { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Kea.colors.dim, fontSize = 13.sp) }
             }

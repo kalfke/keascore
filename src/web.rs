@@ -35,8 +35,14 @@ macro_rules! asset {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
-        .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
-        .route("/view.js", asset!("view.js", "text/javascript; charset=utf-8"))
+        .route(
+            "/app.js",
+            asset!("app.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/view.js",
+            asset!("view.js", "text/javascript; charset=utf-8"),
+        )
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/icon.svg", asset!("icon.svg", "image/svg+xml"))
         .route("/logo", get(logo))
@@ -51,15 +57,28 @@ struct LogoQuery {
 
 /// The address of a small version of the picture, if it is on a known host.
 fn small(url: &str) -> Option<String> {
-    let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
-    if let Some(path) = url.strip_prefix("https://a.espncdn.com/").filter(|p| plain(p)) {
-        return Some(format!("https://a.espncdn.com/combiner/i?img=/{path}&w=128&h=128"));
+    let plain = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    };
+    if let Some(path) = url
+        .strip_prefix("https://a.espncdn.com/")
+        .filter(|p| plain(p))
+    {
+        return Some(format!(
+            "https://a.espncdn.com/combiner/i?img=/{path}&w=128&h=128"
+        ));
     }
-    let path = url.strip_prefix("https://r2.thesportsdb.com/images/").filter(|p| plain(p))?;
+    let path = url
+        .strip_prefix("https://r2.thesportsdb.com/images/")
+        .filter(|p| plain(p))?;
     Some(format!("https://r2.thesportsdb.com/images/{path}/tiny"))
 }
 
-async fn logo(State(st): State<AppState>, Query(q): Query<LogoQuery>) -> ApiResult<impl IntoResponse> {
+async fn logo(
+    State(st): State<AppState>,
+    Query(q): Query<LogoQuery>,
+) -> ApiResult<impl IntoResponse> {
     // ESPN has light versions of dark logos in another folder.
     if q.dark == Some(1) && q.u.starts_with("https://a.espncdn.com/i/teamlogos/") {
         let dark = q.u.replace("/500/", "/500-dark/");
@@ -104,7 +123,10 @@ async fn picture(st: &AppState, url: &str) -> ApiResult<impl IntoResponse + use<
     Ok((
         [
             (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
-            (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=2592000, immutable")),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=2592000, immutable"),
+            ),
         ],
         bytes,
     ))

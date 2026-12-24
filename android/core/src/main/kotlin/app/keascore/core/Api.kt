@@ -1,6 +1,11 @@
 package app.keascore.core
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -16,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -24,8 +30,11 @@ import kotlin.coroutines.resumeWithException
 /** The server answered with an error. No answer at all is an [IOException]. */
 class ApiException(val code: Int, message: String) : Exception(message)
 
+/** No answer from the server, with a text for the user. */
+class OfflineException(cause: IOException) : IOException("The server does not answer.", cause)
+
 /** The HTTP API of the server (src/api.rs). */
-class Api(serverUrl: String, private val http: OkHttpClient = client) {
+class Api(serverUrl: String, private val http: OkHttpClient = client) : AppReleases {
     private val base: HttpUrl = requireNotNull(parseServer(serverUrl)) { "This is not a web address." }
 
     suspend fun catalog(): Catalog = get("leagues")
@@ -43,7 +52,53 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) {
 
     suspend fun search(q: String): SearchAnswer = get("search", "q" to q)
 
-    suspend fun release(): Release = get("android")
+    override suspend fun latestApp(): AppRelease? = try {
+        get<AppRelease>("android")
+    } catch (e: ApiException) {
+        if (e.code == 404) null else throw e // no app on this server
+    } catch (e: IOException) {
+        throw OfflineException(e)
+    }
+
+    override suspend fun downloadApp(to: File, onBytes: (Long) -> Unit) = coroutineScope {
+        val call = http.newCall(Request.Builder().url(base.newBuilder().addPathSegment("keascore.apk").build()).build())
+        // A cancel must also stop a read that waits for the network.
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        // Only for the network: a full disk is another error.
+        fun <T> network(block: () -> T): T = try {
+            block()
+        } catch (e: IOException) {
+            ensureActive() // the cancel closed the connection
+            throw OfflineException(e)
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                network { call.execute() }.use { r ->
+                    if (!r.isSuccessful) throw ApiException(r.code, "The server answered with error ${r.code}.")
+                    to.outputStream().use { out ->
+                        val input = r.body.byteStream()
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = network { input.read(buffer) }
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            total += n
+                            onBytes(total)
+                        }
+                    }
+                }
+            }
+        } finally {
+            watch.cancel()
+        }
+    }
 
     /** [waitSeconds]: how long the server holds the answer when there is no news. */
     suspend fun sync(since: Long, rev: Long, waitSeconds: Int = 0): SyncAnswer =
@@ -58,8 +113,6 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) {
 
     fun logoUrl(url: String, dark: Boolean): HttpUrl = base.newBuilder().addPathSegment("logo")
         .addQueryParameter("u", url).apply { if (dark) addQueryParameter("dark", "1") }.build()
-
-    val apkUrl: String get() = base.newBuilder().addPathSegment("keascore.apk").build().toString()
 
     private suspend inline fun <reified T> get(path: String, vararg query: Pair<String, String>): T {
         val url = base.newBuilder().addPathSegments("api/v1/$path")

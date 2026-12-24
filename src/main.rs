@@ -2,6 +2,7 @@ mod android;
 mod api;
 mod audit;
 mod catalog;
+mod clock;
 mod config;
 mod db;
 mod diff;
@@ -43,11 +44,16 @@ impl AppState {
     pub async fn new(config: Config) -> Result<Self> {
         let config = Arc::new(config);
         let db = db::connect(&config.data_dir).await?;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = clock::now();
         let store = Arc::new(Store::open(db.clone(), now).await?);
         let fetch = Arc::new(Fetcher::new(db, config.fetch).await?);
         let sched = Arc::new(Scheduler::new(store.clone(), fetch.clone(), config.clone()));
-        Ok(Self { config, store, fetch, sched })
+        Ok(Self {
+            config,
+            store,
+            fetch,
+            sched,
+        })
     }
 }
 

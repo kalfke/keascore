@@ -7,7 +7,7 @@ pub mod espn;
 pub mod motogp;
 pub mod sportsdb;
 
-use chrono::{DateTime, NaiveDateTime};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use serde_json::Value;
 
 /// The text or number at a JSON pointer, or "".
@@ -20,7 +20,9 @@ pub fn text(v: &Value, pointer: &str) -> String {
 }
 
 pub fn list<'a>(v: &'a Value, pointer: &str) -> &'a [Value] {
-    v.pointer(pointer).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    v.pointer(pointer)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 pub fn flag(v: &Value, pointer: &str) -> bool {
@@ -29,16 +31,15 @@ pub fn flag(v: &Value, pointer: &str) -> bool {
 
 /// The time formats of all sources, to Unix ms. Without a zone it is UTC.
 pub fn time(s: &str) -> Option<i64> {
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        return Some(t.timestamp_millis());
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Some(t.as_millisecond());
     }
-    if let Ok(t) = DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%z") {
-        return Some(t.timestamp_millis());
-    }
-    ["%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%S"]
-        .iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
-        .map(|t| t.and_utc().timestamp_millis())
+    let t = s
+        .parse::<DateTime>()
+        .ok()?
+        .to_zoned_datetime(TimeZone::UTC)
+        .ok()?;
+    Some(t.timestamp().as_millisecond())
 }
 
 /// `GRAND PRIX OF THAILAND` -> `Grand Prix of Thailand`
@@ -49,7 +50,8 @@ pub fn title_case(s: &str) -> String {
             return lower;
         }
         let mut c = lower.chars();
-        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        c.next()
+            .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
     };
     s.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
 }
@@ -70,6 +72,9 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(title_case("GRAND PRIX OF THAILAND "), "Grand Prix of Thailand");
+        assert_eq!(
+            title_case("GRAND PRIX OF THAILAND "),
+            "Grand Prix of Thailand"
+        );
     }
 }

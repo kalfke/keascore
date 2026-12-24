@@ -8,11 +8,13 @@ use sqlx::SqlitePool;
 use tokio::sync::{RwLock, watch};
 
 use crate::{
+    clock::DAY,
     db, diff,
     model::{Event, Follow, Moment, Settings, Status, Team},
 };
 
-const DAY: i64 = 86_400_000;
+/// How long the server keeps an event after its start.
+const KEEP: i64 = 120 * DAY;
 /// The follows of a new installation.
 const DEFAULT_FOLLOWS: &str = include_str!("../follows.default.json");
 
@@ -38,40 +40,36 @@ pub struct Inner {
 
 impl Store {
     pub async fn open(db: SqlitePool, now: i64) -> Result<Self> {
-        sqlx::query("DELETE FROM events WHERE start < ?")
-            .bind(now - 120 * DAY)
-            .execute(&db)
-            .await?;
-        sqlx::query("DELETE FROM moments WHERE at < ?")
-            .bind(now - 2 * DAY)
-            .execute(&db)
-            .await?;
-
-        // The times of old score requests, and match pages of the last season
-        sqlx::query(
-            "DELETE FROM kv WHERE (key LIKE 'at:live:%' AND CAST(value AS INTEGER) < ?1 - 86400000)
-             OR (key LIKE 'cache:%' AND CAST(value ->> 'at' AS INTEGER) < ?1 - 60 * 86400000)",
-        )
-        .bind(now)
-        .execute(&db)
-        .await?;
-
+        clean_db(&db, now).await?;
         let mut inner = Inner {
             settings: db::get(&db, "settings").await?.unwrap_or_default(),
             seq: db::get(&db, "seq").await?.unwrap_or(0),
             rev: db::get(&db, "rev").await?.unwrap_or(1),
             ..Default::default()
         };
-        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM events").fetch_all(&db).await?;
-        for e in rows.iter().filter_map(|r| serde_json::from_str::<Event>(r).ok()) {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM events")
+            .fetch_all(&db)
+            .await?;
+        for e in rows
+            .iter()
+            .filter_map(|r| serde_json::from_str::<Event>(r).ok())
+        {
             inner.events.insert(e.id.clone(), Arc::new(e));
         }
         let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM moments ORDER BY seq")
             .fetch_all(&db)
             .await?;
-        inner.moments = rows.iter().filter_map(|r| serde_json::from_str(r).ok()).collect();
-        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM teams").fetch_all(&db).await?;
-        for t in rows.iter().filter_map(|r| serde_json::from_str::<Team>(r).ok()) {
+        inner.moments = rows
+            .iter()
+            .filter_map(|r| serde_json::from_str(r).ok())
+            .collect();
+        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM teams")
+            .fetch_all(&db)
+            .await?;
+        for t in rows
+            .iter()
+            .filter_map(|r| serde_json::from_str::<Team>(r).ok())
+        {
             inner.teams.insert(t.id.clone(), t);
         }
         if db::get::<bool>(&db, "seeded").await?.is_none() {
@@ -80,10 +78,19 @@ impl Store {
             }
             db::set(&db, "seeded", &true).await?;
         }
-        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM follows").fetch_all(&db).await?;
-        inner.follows = rows.iter().filter_map(|r| serde_json::from_str(r).ok()).collect();
+        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM follows")
+            .fetch_all(&db)
+            .await?;
+        inner.follows = rows
+            .iter()
+            .filter_map(|r| serde_json::from_str(r).ok())
+            .collect();
 
-        Ok(Self { db, changed: watch::Sender::new(inner.seq), inner: RwLock::new(inner) })
+        Ok(Self {
+            db,
+            changed: watch::Sender::new(inner.seq),
+            inner: RwLock::new(inner),
+        })
     }
 
     pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, Inner> {
@@ -165,13 +172,24 @@ impl Store {
         Ok(n)
     }
 
+    /// Forgets what nobody needs any more.
+    pub async fn clean(&self, now: i64) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        clean_db(&self.db, now).await?;
+        inner.events.retain(|_, e| e.start >= now - KEEP);
+        inner.moments.retain(|m| m.at >= now - 2 * DAY);
+        Ok(())
+    }
+
     /// Events with no live source: the clock says if they run. MotoGP has live timing for the
     /// current session only. If the next session starts before its end was read, nobody sends the end.
     pub async fn tick(&self, now: i64) -> Result<()> {
         let due: Vec<Event> = {
             let inner = self.inner.read().await;
             let by_clock = inner.events.values().filter(|e| {
-                !e.has_live && e.tbd.is_none() && matches!(e.status, Status::Scheduled | Status::Live)
+                !e.has_live
+                    && e.tbd.is_none()
+                    && matches!(e.status, Status::Scheduled | Status::Live)
             });
             let forgotten = inner.events.values().filter(|e| {
                 e.has_live
@@ -183,7 +201,10 @@ impl Store {
                 .chain(forgotten)
                 .filter_map(|e| {
                     let status = status_by_clock(e, now);
-                    (status != e.status).then(|| Event { status, ..(**e).clone() })
+                    (status != e.status).then(|| Event {
+                        status,
+                        ..(**e).clone()
+                    })
                 })
                 .collect()
         };
@@ -227,16 +248,24 @@ impl Store {
 
     pub async fn unfollow(&self, id: &str) -> Result<()> {
         let mut inner = self.inner.write().await;
-        sqlx::query("DELETE FROM follows WHERE id = ?").bind(id).execute(&self.db).await?;
+        sqlx::query("DELETE FROM follows WHERE id = ?")
+            .bind(id)
+            .execute(&self.db)
+            .await?;
         inner.follows.retain(|f| f.id != id);
         self.new_rev(&mut inner).await
     }
 
-    pub async fn set_settings(&self, s: Settings) -> Result<()> {
+    /// `change` gets the current settings, and nobody else can change them at the same time.
+    pub async fn change_settings<E: From<anyhow::Error>>(
+        &self,
+        change: impl FnOnce(&Settings) -> Result<Settings, E>,
+    ) -> Result<(), E> {
         let mut inner = self.inner.write().await;
+        let s = change(&inner.settings)?;
         db::set(&self.db, "settings", &s).await?;
         inner.settings = s;
-        self.new_rev(&mut inner).await
+        Ok(self.new_rev(&mut inner).await?)
     }
 
     async fn new_rev(&self, inner: &mut Inner) -> Result<()> {
@@ -245,6 +274,30 @@ impl Store {
         self.changed.send_replace(inner.seq);
         Ok(())
     }
+}
+
+async fn clean_db(db: &SqlitePool, now: i64) -> Result<()> {
+    let old = now - KEEP;
+    sqlx::query("DELETE FROM events WHERE start < ?")
+        .bind(old)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM moments WHERE at < ?")
+        .bind(now - 2 * DAY)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM checks WHERE event_id NOT IN (SELECT id FROM events)")
+        .execute(db)
+        .await?;
+    // The times of old score requests, and match pages of the last season
+    sqlx::query(
+        "DELETE FROM kv WHERE (key LIKE 'at:live:%' AND CAST(value AS INTEGER) < ?1 - 86400000)
+         OR (key LIKE 'cache:%' AND CAST(value ->> 'at' AS INTEGER) < ?1 - 60 * 86400000)",
+    )
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 async fn save_follow(db: &SqlitePool, f: &Follow) -> Result<()> {

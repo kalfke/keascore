@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
 import app.keascore.core.Api
+import app.keascore.core.ApiException
 import app.keascore.core.Follow
 import app.keascore.core.KeaJson
 import app.keascore.core.LocalState
@@ -66,11 +67,22 @@ class Repo(private val context: Context) {
         val api = api ?: return
         val answer = api.sync(before.seq, before.rev, waitSeconds)
         // The leagues change only with a new server.
-        val catalog = if (answer.full) runCatching { api.catalog() }.getOrNull() else null
+        val catalog = try {
+            if (answer.full) api.catalog() else null
+        } catch (_: IOException) {
+            null // the old one is good
+        } catch (_: ApiException) {
+            null
+        }
         lock.withLock {
             val old = _state.value
             // Another sync was faster, or the user changed the server.
             if (old.server != before.server || old.seq != before.seq || old.rev != before.rev) return@withLock
+            // Every 50 s during a game: the file has all of it already.
+            if (!answer.full && answer.seq == old.seq) {
+                _state.value = old.copy(lastSync = System.currentTimeMillis())
+                return@withLock
+            }
             val now = System.currentTimeMillis()
             val new = old.with(answer, now).let { if (catalog != null) it.copy(catalog = catalog) else it }
             val planner = Planner()

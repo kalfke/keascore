@@ -1,8 +1,9 @@
 //! Compares the old and the new state of an event, and says what happened.
 
-use crate::model::{Event, Moment, Side, Status};
-
-const MINUTE: i64 = 60_000;
+use crate::{
+    clock::MINUTE,
+    model::{Event, Moment, Side, Status},
+};
 
 /// Puts the new state on top of the old one. A source does not send everything each time.
 pub fn merge(old: &Event, mut new: Event) -> Event {
@@ -42,10 +43,7 @@ pub fn merge(old: &Event, mut new: Event) -> Event {
 }
 
 fn day_start(day: &str) -> i64 {
-    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
-        .ok()
-        .and_then(|d| d.and_hms_opt(12, 0, 0))
-        .map_or(0, |t| t.and_utc().timestamp_millis())
+    crate::sources::time(&format!("{day}T12:00:00")).unwrap_or(0)
 }
 
 /// The first of the leaderboard, if nobody shares the place.
@@ -108,16 +106,32 @@ pub fn moments(old: &Event, new: &Event, now: i64) -> Vec<Moment> {
     // Start, and the start of each golf round
     if is_live && matches!(old.status, Status::Scheduled | Status::Postponed) {
         if new.is_golf() {
-            add("start", format!("Round {} started", new.period.max(1)), name.clone());
+            add(
+                "start",
+                format!("Round {} started", new.period.max(1)),
+                name.clone(),
+            );
         } else {
-            let what = if new.home.is_some() { "Game started" } else { "Started" };
+            let what = if new.home.is_some() {
+                "Game started"
+            } else {
+                "Started"
+            };
             add("start", format!("{what}: {name}"), place.clone());
         }
     } else if new.is_golf() && was_live && is_live && !new.paused {
         if new.period > old.period {
-            add("start", format!("Round {} started", new.period), name.clone());
+            add(
+                "start",
+                format!("Round {} started", new.period),
+                name.clone(),
+            );
         } else if old.paused {
-            add("start", format!("Play started again, round {}", new.period), name.clone());
+            add(
+                "start",
+                format!("Play started again, round {}", new.period),
+                name.clone(),
+            );
         }
     }
 
@@ -153,7 +167,11 @@ pub fn moments(old: &Event, new: &Event, now: i64) -> Vec<Moment> {
                 let card = new.incidents.iter().rev();
                 let mut card = card.filter(|i| i.kind == "red" && i.home == home);
                 let who = card.next().map(|i| format!("{} {}", i.player, i.clock));
-                add("red_card", format!("Red card: {}", side.name), score_line(new, h, a, who));
+                add(
+                    "red_card",
+                    format!("Red card: {}", side.name),
+                    score_line(new, h, a, who),
+                );
             }
         }
     }
@@ -184,14 +202,26 @@ pub fn moments(old: &Event, new: &Event, now: i64) -> Vec<Moment> {
         && new.leader != old.leader
         && let Some(first) = new.field.first()
     {
-        let score = if new.is_golf() { format!(" at {}", first.score) } else { String::new() };
-        add("leader", format!("{} leads{score}", new.leader), name.clone());
+        let score = if new.is_golf() {
+            format!(" at {}", first.score)
+        } else {
+            String::new()
+        };
+        add(
+            "leader",
+            format!("{} leads{score}", new.leader),
+            name.clone(),
+        );
     }
 
     if ended {
         match (&new.home, &new.away) {
             (Some(h), Some(a)) => {
-                add("end", format!("Finished: {name}"), score_line(new, h, a, None));
+                add(
+                    "end",
+                    format!("Finished: {name}"),
+                    score_line(new, h, a, None),
+                );
             }
             _ => add("end", format!("Finished: {name}"), leaders(new)),
         }
@@ -232,11 +262,10 @@ fn score_line(e: &Event, h: &Side, a: &Side, extra: Option<String>) -> String {
 
 /// Who scored last for this side, as in `Cole Palmer 23'`.
 fn scorer(e: &Event, home: bool) -> Option<String> {
-    let goal = e
-        .incidents
-        .iter()
-        .rev()
-        .find(|i| i.home == home && matches!(i.kind.as_str(), "goal" | "own_goal" | "penalty"))?;
+    let goal =
+        e.incidents.iter().rev().find(|i| {
+            i.home == home && matches!(i.kind.as_str(), "goal" | "own_goal" | "penalty")
+        })?;
     let kind = match goal.kind.as_str() {
         "own_goal" => " (own goal)",
         "penalty" => " (penalty)",
@@ -250,7 +279,11 @@ fn leaders(e: &Event) -> String {
         .field
         .iter()
         .take(3)
-        .map(|x| format!("{} {} {}", x.pos, x.name, x.score).trim().to_owned())
+        .map(|x| {
+            format!("{} {} {}", x.pos, x.name, x.score)
+                .trim()
+                .to_owned()
+        })
         .collect();
     top.join(" · ")
 }
@@ -262,7 +295,11 @@ mod tests {
 
     fn game(status: Status, home: &str, away: &str) -> Event {
         let side = |name: &str, score: &str| {
-            Some(Side { name: name.into(), score: score.into(), ..Default::default() })
+            Some(Side {
+                name: name.into(),
+                score: score.into(),
+                ..Default::default()
+            })
         };
         Event {
             id: "espn:1".into(),
@@ -288,7 +325,10 @@ mod tests {
     fn a_match_from_start_to_end() {
         let pre = game(Status::Scheduled, "0", "0");
         let live = game(Status::Live, "0", "0");
-        assert_eq!(kinds(&pre, live.clone())[0].1, "Game started: Chelsea - Arsenal");
+        assert_eq!(
+            kinds(&pre, live.clone())[0].1,
+            "Game started: Chelsea - Arsenal"
+        );
         assert!(kinds(&live, live.clone()).is_empty());
 
         let mut goal = game(Status::Live, "1", "0");
@@ -314,8 +354,14 @@ mod tests {
 
     #[test]
     fn a_goal_and_the_end_in_one_step_give_two_moments() {
-        let m = kinds(&game(Status::Live, "0", "0"), game(Status::Finished, "0", "1"));
-        assert_eq!(m.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["score", "end"]);
+        let m = kinds(
+            &game(Status::Live, "0", "0"),
+            game(Status::Finished, "0", "1"),
+        );
+        assert_eq!(
+            m.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+            ["score", "end"]
+        );
     }
 
     #[test]
@@ -329,8 +375,14 @@ mod tests {
 
     #[test]
     fn a_new_time_is_a_change() {
-        let old = Event { start: 9_000_000, ..game(Status::Scheduled, "0", "0") };
-        let new = Event { start: 9_900_000, ..old.clone() };
+        let old = Event {
+            start: 9_000_000,
+            ..game(Status::Scheduled, "0", "0")
+        };
+        let new = Event {
+            start: 9_900_000,
+            ..old.clone()
+        };
         assert_eq!(kinds(&old, new)[0].0, "change");
     }
 
@@ -360,13 +412,22 @@ mod tests {
         a = merge(&a.clone(), a);
         assert_eq!(a.leader, "Rory");
         // A tie does not end the lead, so the same leader is not announced again.
-        let tie = merge(&a, golf(1, false, &[("T1", "Rory", "-5"), ("T1", "Scottie", "-5")]));
+        let tie = merge(
+            &a,
+            golf(1, false, &[("T1", "Rory", "-5"), ("T1", "Scottie", "-5")]),
+        );
         assert!(moments(&a, &tie, 1_100_000).is_empty());
-        let m = kinds(&tie, golf(1, false, &[("1", "Scottie", "-6"), ("2", "Rory", "-5")]));
+        let m = kinds(
+            &tie,
+            golf(1, false, &[("1", "Scottie", "-6"), ("2", "Rory", "-5")]),
+        );
         assert_eq!(m[0].1, "Scottie leads at -6");
 
         let pause = merge(&a, golf(1, true, &[("1", "Rory", "-5")]));
-        assert_eq!(moments(&a, &pause, 1_100_000)[0].title, "End of round 1: The Sentry");
+        assert_eq!(
+            moments(&a, &pause, 1_100_000)[0].title,
+            "End of round 1: The Sentry"
+        );
         assert_eq!(kinds(&pause, golf(2, false, &[]))[0].1, "Round 2 started");
     }
 }

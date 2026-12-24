@@ -11,7 +11,7 @@ use crate::{
 pub const LIVE_URL: &str =
     "https://api.motogp.pulselive.com/motogp/v1/timing-gateway/livetiming-lite";
 
-pub fn events_url(year: i32) -> String {
+pub fn events_url(year: i16) -> String {
     format!("https://api.motogp.pulselive.com/motogp/v1/events?seasonYear={year}")
 }
 
@@ -19,13 +19,19 @@ pub fn events_url(year: i32) -> String {
 pub fn events(root: &Value) -> Vec<Event> {
     let mut out = Vec::new();
     for gp in list(root, "").iter().filter(|e| e["kind"] == "GP") {
-        for b in list(gp, "/broadcasts").iter().filter(|b| b["type"] == "SESSION") {
+        for b in list(gp, "/broadcasts")
+            .iter()
+            .filter(|b| b["type"] == "SESSION")
+        {
             let class = text(b, "/category/acronym");
-            let Some(league) = catalog::leagues().find(|l| matches!(l.source, Source::MotoGp(c) if c == class))
+            let Some(league) =
+                catalog::leagues().find(|l| matches!(l.source, Source::MotoGp(c) if c == class))
             else {
                 continue;
             };
-            let Some(start) = time(&text(b, "/date_start")) else { continue };
+            let Some(start) = time(&text(b, "/date_start")) else {
+                continue;
+            };
             let short = text(b, "/shortname");
             let kind = match short.as_str() {
                 "RAC" => "race",
@@ -83,14 +89,20 @@ pub fn live(e: &Event, root: &Value) -> Option<Event> {
     };
     // From now on, the timing says when the session ends.
     out.has_live = true;
-    let mut riders: Vec<&Value> = root["rider"].as_object().map_or(vec![], |r| r.values().collect());
+    let mut riders: Vec<&Value> = root["rider"]
+        .as_object()
+        .map_or(vec![], |r| r.values().collect());
     riders.sort_by_key(|r| r["order"].as_i64().unwrap_or(i64::MAX));
     out.field = riders
         .into_iter()
         .map(|r| Entry {
             id: format!("motogp:{}", text(r, "/rider_id")),
             pos: text(r, "/pos"),
-            name: format!("{} {}", text(r, "/rider_name"), title_case(&text(r, "/rider_surname"))),
+            name: format!(
+                "{} {}",
+                text(r, "/rider_name"),
+                title_case(&text(r, "/rider_surname"))
+            ),
             flag: String::new(),
             score: text(r, "/lap_time"),
             detail: Some(text(r, "/gap_first"))
@@ -114,7 +126,10 @@ mod tests {
     fn a_weekend_has_all_classes() {
         let all = events(&load("motogp_events.json"));
         assert_eq!(all.len(), 20);
-        let gp = all.iter().find(|e| e.league == "motogp/mgp" && e.kind == "race").unwrap();
+        let gp = all
+            .iter()
+            .find(|e| e.league == "motogp/mgp" && e.kind == "race")
+            .unwrap();
         assert_eq!(gp.group, "Grand Prix of Thailand");
         assert_eq!(Some(gp.start), time("2027-03-07T08:00:00Z"));
         let ids: std::collections::HashSet<_> = all.iter().map(|e| &e.id).collect();
@@ -124,7 +139,10 @@ mod tests {
     #[test]
     fn live_timing_changes_only_its_own_session() {
         let timing = load("motogp_live.json");
-        let mut e = Event { live_key: "600/MGP/FP2".into(), ..Default::default() };
+        let mut e = Event {
+            live_key: "600/MGP/FP2".into(),
+            ..Default::default()
+        };
         let now = live(&e, &timing).unwrap();
         assert_eq!(now.status, Status::Finished);
         assert_eq!(now.field[0].name, "Fabio Quartararo");

@@ -1,7 +1,7 @@
 // node tests/ui/view.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addDays, byLeague, isoDate, label, shares, startOf, when } from "../../static/view.js";
+import { SETTINGS, addDays, byLeague, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
 
 const event = (e) => ({ status: "scheduled", clock: "", kind: "match", field: [], start: Date.parse("2027-01-21T05:00Z"), ...e });
 
@@ -32,4 +32,36 @@ test("statistics", () => {
   assert.deepEqual(shares("0", "0"), [0, 0]);
   assert.deepEqual(shares("-5", "20"), [0, 10]); // rushing yards
   assert.equal(label("wonCorners"), "Won corners");
+});
+
+test("what the list shows for each kind of event", () => {
+  const race = { kind: "race", name: "Race", group: "Monaco", venue: "Monte Carlo", field: [{ id: "a", pos: "1", name: "Ann", score: "" }, { id: "b", pos: "2", name: "Bo", score: "+3" }] };
+  assert.deepEqual(headline(race), { main: "Race", sub: "Monaco" });
+  assert.deepEqual(headline({ ...race, group: "Race" }), { main: "Race", sub: "Monte Carlo" });
+  assert.equal(leaders({ ...race, status: "scheduled" }), "");
+  assert.equal(leaders({ ...race, status: "live" }), "1 Ann · 2 Bo +3");
+  assert.equal(leaders({ kind: "card", status: "live", field: [{ name: "A vs B" }, { name: "C vs D" }] }), "A vs B");
+});
+
+test("the state below the time", () => {
+  const e = { kind: "match", sport: "soccer", start: Date.now(), tbd: null, clock: "" };
+  assert.equal(when({ ...e, status: "live" }).low, "Live");
+  assert.equal(when({ ...e, status: "finished" }).low, "Finished");
+  assert.equal(when({ ...e, status: "live", clock: "23'" }).live, true);
+  assert.equal(when({ ...e, status: "live", sport: "golf", paused: true }).live, false);
+});
+
+test("a followed event, by league, team or player", () => {
+  const e = { league: "l", home: { id: "h" }, away: { id: "a" }, field: [{ id: "p" }] };
+  for (const id of ["l", "h", "a", "p"]) assert.ok(isFollowed(e, new Set([id])), id);
+  assert.ok(!isFollowed({ ...e, home: null, away: null }, new Set(["h"])));
+});
+
+test("a tee time is a clock time, and other texts stay", () => {
+  assert.equal(entryDetail({ detail: "Thru 7" }), "Thru 7");
+  assert.match(entryDetail({ detail: "2026-11-28T23:05Z" }), /^\d{1,2}:\d\d/);
+});
+
+test("there is one switch for each type of notification", () => {
+  assert.deepEqual(SETTINGS.map((s) => s[0]), ["reminder", "start", "score", "period", "red_card", "leader", "end", "change", "qualifying", "practice"]);
 });

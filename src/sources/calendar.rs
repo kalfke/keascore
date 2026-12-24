@@ -6,19 +6,23 @@ use serde_json::Value;
 use super::{list, text, time};
 use crate::{catalog::League, model::Event};
 
-pub fn url(folder: &str, year: i32) -> String {
+pub fn url(folder: &str, year: i16) -> String {
     format!("https://raw.githubusercontent.com/sportstimes/f1/main/_db/{folder}/{year}.json")
 }
 
-pub fn events(league: &League, folder: &str, year: i32, root: &Value) -> Vec<Event> {
+pub fn events(league: &League, folder: &str, year: i16, root: &Value) -> Vec<Event> {
     let mut out = Vec::new();
     for race in list(root, "/races") {
         let slug = text(race, "/slug");
-        let Some(sessions) = race["sessions"].as_object() else { continue };
+        let Some(sessions) = race["sessions"].as_object() else {
+            continue;
+        };
         let cancelled = super::flag(race, "/canceled");
         let tbd = super::flag(race, "/tbc");
         for (key, at) in sessions {
-            let Some(start) = at.as_str().and_then(time) else { continue };
+            let Some(start) = at.as_str().and_then(time) else {
+                continue;
+            };
             let (kind, name) = session(key);
             out.push(Event {
                 id: format!("cal:{folder}-{year}-{slug}-{key}"),
@@ -50,7 +54,9 @@ fn session(key: &str) -> (&'static str, String) {
         if name.is_empty() {
             name.extend(c.to_uppercase());
         } else {
-            if c.is_uppercase() || (c.is_ascii_digit() && !name.ends_with(|p: char| p.is_ascii_digit())) {
+            if c.is_uppercase()
+                || (c.is_ascii_digit() && !name.ends_with(|p: char| p.is_ascii_digit()))
+            {
                 name.push(' ');
             }
             name.push(c);
@@ -60,7 +66,11 @@ fn session(key: &str) -> (&'static str, String) {
         "qualifying"
     } else if lower.contains("sprint") {
         "sprint"
-    } else if lower.contains("practice") || lower.starts_with("fp") || lower.contains("test") || lower == "warmup" {
+    } else if lower.contains("practice")
+        || lower.starts_with("fp")
+        || lower.contains("test")
+        || lower == "warmup"
+    {
         "practice"
     } else {
         "race"
@@ -83,7 +93,10 @@ mod tests {
         let s = |k| session(k);
         assert_eq!(s("gp"), ("race", "Race".into()));
         assert_eq!(s("fp1"), ("practice", "Practice 1".into()));
-        assert_eq!(s("sprintQualifying"), ("qualifying", "Sprint Qualifying".into()));
+        assert_eq!(
+            s("sprintQualifying"),
+            ("qualifying", "Sprint Qualifying".into())
+        );
         assert_eq!(s("feature"), ("race", "Feature Race".into()));
         assert_eq!(s("race1"), ("race", "Race 1".into()));
         assert_eq!(s("sprint"), ("sprint", "Sprint".into()));

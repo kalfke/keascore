@@ -7,9 +7,10 @@ use anyhow::Result;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use crate::model::{Event, Status};
-
-const HOUR: i64 = 3_600_000;
+use crate::{
+    clock::HOUR,
+    model::{Event, Status},
+};
 
 #[derive(Debug, PartialEq)]
 pub struct Check {
@@ -61,7 +62,8 @@ fn same(a: &Event, b: &Event) -> bool {
 /// kind is equal, and they have no number.
 fn same_session(a: &str, b: &str) -> bool {
     let number = |s: &str| s.chars().rev().find(char::is_ascii_digit);
-    number(a) == number(b) && a.to_lowercase().contains("sprint") == b.to_lowercase().contains("sprint")
+    number(a) == number(b)
+        && a.to_lowercase().contains("sprint") == b.to_lowercase().contains("sprint")
 }
 
 /// `FC Barcelona` and `Barcelona`, `Inter Milan` and `Internazionale`
@@ -70,12 +72,17 @@ fn same_name(a: &str, b: &str) -> bool {
         s.to_lowercase()
             .replace('&', "and")
             .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() > 2 && !matches!(*w, "the" | "and" | "afc" | "city" | "united" | "state"))
+            .filter(|w| {
+                w.len() > 2 && !matches!(*w, "the" | "and" | "afc" | "city" | "united" | "state")
+            })
             .map(str::to_owned)
             .collect()
     };
     let (a, b) = (words(a), words(b));
-    a.iter().any(|x| b.iter().any(|y| x.starts_with(y.as_str()) || y.starts_with(x.as_str())))
+    a.iter().any(|x| {
+        b.iter()
+            .any(|y| x.starts_with(y.as_str()) || y.starts_with(x.as_str()))
+    })
 }
 
 fn check(ours: &Event, theirs: &Event) -> Check {
@@ -141,7 +148,12 @@ mod tests {
     use crate::model::Side;
 
     fn game(id: &str, home: &str, away: &str, start: i64) -> Event {
-        let side = |n: &str| Some(Side { name: n.into(), ..Default::default() });
+        let side = |n: &str| {
+            Some(Side {
+                name: n.into(),
+                ..Default::default()
+            })
+        };
         Event {
             id: id.into(),
             league: "soccer/esp.1".into(),
@@ -159,7 +171,10 @@ mod tests {
             Arc::new(game("a", "Barcelona", "Real Madrid", 0)),
             Arc::new(game("b", "Internazionale", "Milan", 0)),
         ];
-        let c = compare(&ours, &[game("x", "FC Barcelona", "Real Madrid CF", 30 * 60_000)]);
+        let c = compare(
+            &ours,
+            &[game("x", "FC Barcelona", "Real Madrid CF", 30 * 60_000)],
+        );
         assert_eq!(c.len(), 1);
         assert_eq!((c[0].event.as_str(), c[0].ok), ("a", false));
         assert_eq!(c[0].note, "start differs by 30 min");
@@ -171,7 +186,10 @@ mod tests {
     fn takes_the_time_that_the_first_source_does_not_have() {
         let mut o = game("a", "Barcelona", "Real Madrid", 0);
         o.tbd = Some("1970-01-01".into());
-        let c = compare(&[Arc::new(o)], &[game("x", "Barcelona", "Real Madrid", 7 * HOUR)]);
+        let c = compare(
+            &[Arc::new(o)],
+            &[game("x", "Barcelona", "Real Madrid", 7 * HOUR)],
+        );
         assert_eq!((c[0].ok, c[0].start), (true, Some(7 * HOUR)));
     }
 

@@ -56,6 +56,7 @@ The page **Settings → Sources** shows the requests of today and all difference
 ```sh
 cargo run                         # http://localhost:8080
 cargo test                        # server; sends no requests
+cargo llvm-cov                    # the same with coverage
 node tests/ui/view.test.mjs       # web app rules
 (cd android && ./gradlew :core:test -Pkeascore.coreOnly=true)   # Android rules, on any JVM
 ```
@@ -70,8 +71,26 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`:app:publishApk` makes the signed release APK and its build information for `KEASCORE_APK_DIR`. It needs a key
-in `~/.config/keascore/release-signing.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
+### Updates of the app
+
+When the app comes to the front (at most once an hour), it asks its server for the newest version. If there
+is one, a dialog offers to download and install it. "Later" hides that version; **Alerts → This phone** still
+offers it. The app checks the SHA-256 of the download, and Android asks before each install. A debug build
+does not check by itself, because it has another key.
+
+To publish a version, commit, and then:
+
+```sh
+cd android && ./gradlew :app:publishApk
+```
+
+This makes `app/build/publish/keascore.apk` (the signed release APK) and `keascore.json` (version, commit, size
+and SHA-256). Put both in `KEASCORE_APK_DIR`, the APK first. The server needs no restart.
+
+* The version number is the number of commits that changed `android/` (without its tests). Do not rewrite
+  these commits: Android refuses an update with a lower number.
+* The key is in `~/.config/keascore/release-signing.properties` (`storeFile`, `storePassword`, `keyAlias`,
+  `keyPassword`). Keep a copy: an update must have the key of the installed app.
 
 To use a development server on a phone: `adb reverse tcp:8080 tcp:8080`, then connect to `http://localhost:8080`.
 

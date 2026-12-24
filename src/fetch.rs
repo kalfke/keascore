@@ -9,13 +9,12 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
 use reqwest::{StatusCode, header};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
-use crate::db;
+use crate::{clock, db};
 
 struct Limits {
     host: &'static str,
@@ -25,15 +24,43 @@ struct Limits {
 
 /// Only these hosts are ever asked.
 const HOSTS: &[Limits] = &[
-    Limits { host: "site.api.espn.com", gap_ms: 2_000, per_day: 3_000 },
-    Limits { host: "site.web.api.espn.com", gap_ms: 2_000, per_day: 500 },
-    Limits { host: "api.motogp.pulselive.com", gap_ms: 5_000, per_day: 500 },
+    Limits {
+        host: "site.api.espn.com",
+        gap_ms: 2_000,
+        per_day: 3_000,
+    },
+    Limits {
+        host: "site.web.api.espn.com",
+        gap_ms: 2_000,
+        per_day: 500,
+    },
+    Limits {
+        host: "api.motogp.pulselive.com",
+        gap_ms: 5_000,
+        per_day: 500,
+    },
     // The free key allows 30 a minute. This is 8 a minute.
-    Limits { host: "www.thesportsdb.com", gap_ms: 7_500, per_day: 300 },
-    Limits { host: "raw.githubusercontent.com", gap_ms: 5_000, per_day: 60 },
+    Limits {
+        host: "www.thesportsdb.com",
+        gap_ms: 7_500,
+        per_day: 300,
+    },
+    Limits {
+        host: "raw.githubusercontent.com",
+        gap_ms: 5_000,
+        per_day: 60,
+    },
     // Logos: each is asked for once, and then kept.
-    Limits { host: "a.espncdn.com", gap_ms: 150, per_day: 2_000 },
-    Limits { host: "r2.thesportsdb.com", gap_ms: 500, per_day: 500 },
+    Limits {
+        host: "a.espncdn.com",
+        gap_ms: 150,
+        per_day: 2_000,
+    },
+    Limits {
+        host: "r2.thesportsdb.com",
+        gap_ms: 500,
+        per_day: 500,
+    },
 ];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -62,7 +89,16 @@ pub struct Fetcher {
     hosts: HashMap<&'static str, Arc<Mutex<HostState>>>,
     /// The last state of each host, to read while a request holds the lock.
     seen: std::sync::Mutex<HashMap<&'static str, HostState>>,
+    #[cfg(test)]
+    pub fake: std::sync::OnceLock<Fake>,
 }
+
+/// Tests: gives the status and the body for an address, and no request leaves the computer.
+#[cfg(test)]
+pub type Fake = Box<dyn Fn(&str) -> (u16, Vec<u8>) + Send + Sync>;
+
+/// The status, the tag, `Retry-After` and the body.
+type Received = (StatusCode, Tag, Option<String>, Vec<u8>);
 
 /// The answer of a source that is not an error.
 pub enum Answer {
@@ -76,8 +112,9 @@ impl Fetcher {
         let mut hosts = HashMap::new();
         let mut seen = HashMap::new();
         for l in HOSTS {
-            let state: HostState =
-                db::get(&db, &format!("host:{}", l.host)).await?.unwrap_or_default();
+            let state: HostState = db::get(&db, &format!("host:{}", l.host))
+                .await?
+                .unwrap_or_default();
             seen.insert(l.host, state.clone());
             hosts.insert(l.host, Arc::new(Mutex::new(state)));
         }
@@ -91,6 +128,8 @@ impl Fetcher {
             enabled,
             hosts,
             seen: seen.into(),
+            #[cfg(test)]
+            fake: std::sync::OnceLock::new(),
         })
     }
 
@@ -103,22 +142,27 @@ impl Fetcher {
                 if state.day != today() {
                     state.today = 0;
                 }
-                HostReport { host: l.host, per_day: l.per_day, state }
+                HostReport {
+                    host: l.host,
+                    per_day: l.per_day,
+                    state,
+                }
             })
             .collect()
     }
 
     /// More than 60 % of the day's limit is used: the caller must slow down.
     pub fn is_busy(&self, host: &str) -> bool {
-        self.report().iter().any(|r| r.host == host && r.state.today * 10 > r.per_day * 6)
+        self.report()
+            .iter()
+            .any(|r| r.host == host && r.state.today * 10 > r.per_day * 6)
     }
 
     /// False while the host has a pause after an error, or when its limit of the day is used.
     /// The caller then keeps its job for later.
     pub fn is_ready(&self, host: &str) -> bool {
-        let now = Utc::now().timestamp_millis();
-        let blocked =
-            |r: &HostReport| now < r.state.blocked_until || r.state.today >= r.per_day;
+        let now = clock::now();
+        let blocked = |r: &HostReport| now < r.state.blocked_until || r.state.today >= r.per_day;
         !self.report().iter().any(|r| r.host == host && blocked(r))
     }
 
@@ -137,6 +181,23 @@ impl Fetcher {
         }
     }
 
+    #[cfg(test)]
+    fn fake(&self, url: &str) -> Option<Received> {
+        let (status, body) = (self.fake.get().expect("a test sends no real request"))(url);
+        Some((
+            StatusCode::from_u16(status).unwrap(),
+            Tag::default(),
+            None,
+            body,
+        ))
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    fn fake(&self, _: &str) -> Option<Received> {
+        None
+    }
+
     pub async fn get(&self, url: &str, conditional: bool) -> Result<Answer> {
         if !self.enabled {
             bail!("requests to sources are off (KEASCORE_FETCH)");
@@ -150,20 +211,27 @@ impl Fetcher {
 
         // The lock is held during the request: one at a time for each host.
         let mut state = self.hosts[limits.host].lock().await;
-        let now = Utc::now().timestamp_millis();
+        let now = clock::now();
         if state.day != today() {
             state.day = today();
             state.today = 0;
         }
         if now < state.blocked_until {
             let s = (state.blocked_until - now) / 1000;
-            bail!("{host}: waiting {s} s after an error ({})", state.last_error);
+            bail!(
+                "{host}: waiting {s} s after an error ({})",
+                state.last_error
+            );
         }
         if state.today >= limits.per_day {
-            bail!("{host}: the limit of {} requests a day is reached", limits.per_day);
+            bail!(
+                "{host}: the limit of {} requests a day is reached",
+                limits.per_day
+            );
         }
         let wait = state.last + limits.gap_ms - now;
-        if wait > 0 {
+        let fake = self.fake(url);
+        if wait > 0 && fake.is_none() {
             tokio::time::sleep(Duration::from_millis(wait.min(limits.gap_ms) as u64)).await;
         }
 
@@ -178,20 +246,26 @@ impl Fetcher {
             }
         }
         state.today += 1;
-        let sent = async {
+        let send = async {
             let res = req.send().await?;
             let status = res.status();
             let head = |n: header::HeaderName| {
                 let v = res.headers().get(n)?;
                 Some(v.to_str().ok()?.to_owned())
             };
-            let tag = Tag { etag: head(header::ETAG), modified: head(header::LAST_MODIFIED) };
+            let tag = Tag {
+                etag: head(header::ETAG),
+                modified: head(header::LAST_MODIFIED),
+            };
             let retry = head(header::RETRY_AFTER);
             let body = res.bytes().await?;
-            Ok::<_, reqwest::Error>((status, tag, retry, body))
-        }
-        .await;
-        state.last = Utc::now().timestamp_millis();
+            Ok::<Received, reqwest::Error>((status, tag, retry, body.to_vec()))
+        };
+        let sent = match fake {
+            Some(answer) => Ok(answer),
+            None => send.await,
+        };
+        state.last = clock::now();
 
         // The error text of reqwest has the URL; the key of TheSportsDB can be in it.
         let result = match sent {
@@ -205,7 +279,7 @@ impl Fetcher {
                 if conditional && (tag.etag.is_some() || tag.modified.is_some()) {
                     db::set(&self.db, &tag_key, &tag).await?;
                 }
-                Ok(Answer::New(body.to_vec()))
+                Ok(Answer::New(body))
             }
             Ok((StatusCode::NOT_MODIFIED, ..)) => {
                 state.failures = 0;
@@ -242,7 +316,7 @@ impl HostState {
         if let Some((_, Some(retry))) = http {
             secs = secs.max(retry.clamp(0, 86_400));
         }
-        self.blocked_until = Utc::now().timestamp_millis() + secs * 1000;
+        self.blocked_until = clock::now() + secs * 1000;
         tracing::warn!("{}; next request in {secs} s", self.last_error);
     }
 }
@@ -254,7 +328,7 @@ struct Tag {
 }
 
 fn today() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
+    clock::today().to_string()
 }
 
 /// Without the key of TheSportsDB.
@@ -277,11 +351,14 @@ mod tests {
 
     #[test]
     fn a_refusal_waits_longer_each_time_and_obeys_retry_after() {
-        let wait = |s: &HostState| (s.blocked_until - Utc::now().timestamp_millis()) / 1000;
+        let wait = |s: &HostState| (s.blocked_until - clock::now()) / 1000;
         let mut s = HostState::default();
         s.failed(Some((StatusCode::TOO_MANY_REQUESTS, None)), "429".into());
         assert!((890..=900).contains(&wait(&s)));
-        s.failed(Some((StatusCode::TOO_MANY_REQUESTS, Some(7200))), "429".into());
+        s.failed(
+            Some((StatusCode::TOO_MANY_REQUESTS, Some(7200))),
+            "429".into(),
+        );
         assert!((7190..=7200).contains(&wait(&s)));
         for _ in 0..40 {
             s.failed(Some((StatusCode::FORBIDDEN, None)), "403".into());
@@ -302,10 +379,21 @@ mod tests {
     async fn the_day_limit_and_a_block_send_no_request() {
         let dir = tempfile::tempdir().unwrap();
         let db = db::connect(dir.path()).await.unwrap();
-        let full = HostState { day: today(), today: 60, ..Default::default() };
-        db::set(&db, "host:raw.githubusercontent.com", &full).await.unwrap();
-        let blocked = HostState { blocked_until: i64::MAX, ..Default::default() };
-        db::set(&db, "host:www.thesportsdb.com", &blocked).await.unwrap();
+        let full = HostState {
+            day: today(),
+            today: 60,
+            ..Default::default()
+        };
+        db::set(&db, "host:raw.githubusercontent.com", &full)
+            .await
+            .unwrap();
+        let blocked = HostState {
+            blocked_until: i64::MAX,
+            ..Default::default()
+        };
+        db::set(&db, "host:www.thesportsdb.com", &blocked)
+            .await
+            .unwrap();
         let f = Fetcher::new(db, true).await.unwrap();
         let err = |r: Result<Answer>| r.err().unwrap().to_string();
         assert!(err(f.get("https://raw.githubusercontent.com/x", false).await).contains("limit"));

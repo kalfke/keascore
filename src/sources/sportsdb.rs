@@ -1,7 +1,7 @@
 //! TheSportsDB, a documented API: the leagues that ESPN does not have, and a second source
 //! for the others. The free key gives 15 events of a season and 3 of a day, but whole rounds.
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{list, text, time};
@@ -16,7 +16,7 @@ pub enum Call<'a> {
     Next(u32),
     Round(u32, i64, &'a str),
     Season(u32, &'a str),
-    Day(u32, NaiveDate),
+    Day(u32, Date),
     TeamNext(&'a str),
     TeamLast(&'a str),
 }
@@ -35,7 +35,11 @@ pub fn url(key: &str, call: &Call) -> String {
 
 fn rows(root: &Value) -> &[Value] {
     let e = list(root, "/events");
-    if e.is_empty() { list(root, "/results") } else { e }
+    if e.is_empty() {
+        list(root, "/results")
+    } else {
+        e
+    }
 }
 
 /// The season and round of the first event.
@@ -45,7 +49,7 @@ pub fn round(root: &Value) -> Option<(String, i64)> {
     Some((text(e, "/strSeason"), round)).filter(|r| r.1 > 0)
 }
 
-pub fn season(league: &League, today: NaiveDate) -> String {
+pub fn season(league: &League, today: Date) -> String {
     let y = today.year();
     // Formula E starts in winter, like the league in Bulgaria.
     if league.country != "Bulgaria" && league.sportsdb != 4371 {
@@ -150,16 +154,25 @@ mod tests {
         let root = serde_json::json!({"events": [{"idEvent": "2", "idLeague": "4413", "strEvent": "24 Hours of Le Mans",
             "strTimestamp": "2027-06-13T00:00:00", "strTime": "00:00:00", "dateEvent": "2027-06-13"}]});
         let e = &events(&catalog::league("sdb/4413").unwrap(), &root)[0];
-        assert_eq!((e.kind.as_str(), e.tbd.as_deref()), ("race", Some("2027-06-13")));
+        assert_eq!(
+            (e.kind.as_str(), e.tbd.as_deref()),
+            ("race", Some("2027-06-13"))
+        );
     }
 
     #[test]
     fn seasons() {
-        let d = |y, m| NaiveDate::from_ymd_opt(y, m, 24).unwrap();
+        let d = |y, m| jiff::civil::date(y, m, 24);
         let bg = catalog::league("sdb/4626").unwrap();
         assert_eq!(season(&bg, d(2026, 12)), "2026-2027");
         assert_eq!(season(&bg, d(2027, 3)), "2026-2027");
-        assert_eq!(season(&catalog::league("sdb/4371").unwrap(), d(2026, 12)), "2026-2027");
-        assert_eq!(season(&catalog::league("sdb/4413").unwrap(), d(2026, 12)), "2027");
+        assert_eq!(
+            season(&catalog::league("sdb/4371").unwrap(), d(2026, 12)),
+            "2026-2027"
+        );
+        assert_eq!(
+            season(&catalog::league("sdb/4413").unwrap(), d(2026, 12)),
+            "2027"
+        );
     }
 }

@@ -64,8 +64,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.keascore.android.BuildConfig
+import app.keascore.android.KeaScoreApp
 import app.keascore.android.repo
 import app.keascore.core.Api
 import app.keascore.core.ApiException
@@ -90,6 +93,7 @@ sealed interface Screen {
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     val repo = app.repo
+    val updates = (app as KeaScoreApp).updates
     val stack = mutableStateListOf<Screen>(Screen.Matches)
     val message = MutableStateFlow<String?>(null)
 
@@ -166,6 +170,15 @@ private fun App(model: AppModel) {
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
+
+    // Not in a debug build: it has another key, so the release APK cannot replace it.
+    if (!BuildConfig.DEBUG) {
+        LifecycleStartEffect(state.server) {
+            model.updates.checkIfDue()
+            onStopOrDispose { }
+        }
+    }
+    AppUpdate(model.updates)
 
     val snackbar = remember { SnackbarHostState() }
     val message by model.message.collectAsStateWithLifecycle()
