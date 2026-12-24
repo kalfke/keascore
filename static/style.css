@@ -29,6 +29,7 @@ svg.i { width: 24px; height: 24px; fill: currentColor; display: block; flex: non
 #search input { width: 100%; height: 40px; border: 0; border-radius: 20px; padding: 0 18px; font: inherit;
   background: #fff; color: #222226; }
 .round { width: 40px; height: 40px; display: grid; place-items: center; }
+.round[hidden] { display: none; }
 .tabs { max-width: 1000px; margin: auto; display: flex; overflow-x: auto; scrollbar-width: none; padding: 0 6px; }
 .tabs > * { flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 14px 10px; color: var(--head-dim);
   font-weight: 500; border-bottom: 3px solid transparent; white-space: nowrap; }

@@ -21,6 +21,7 @@ const PATHS = {
   tennis: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M4 12c0-2 .8-3.900 2-5.300a7 7 0 0 1 0 10.600A8 8 0 0 1 4 12m8 8a8 8 0 0 1-4.500-1.400 9 9 0 0 0 0-13.200 8 8 0 0 1 9 0 9 9 0 0 0 0 13.200A8 8 0 0 1 12 20m6-2.700a7 7 0 0 1 0-10.600 8 8 0 0 1 0 10.600",
   mma: "M7 4h8a4 4 0 0 1 4 4v5a5 5 0 0 1-2 4v3H7v-4a4 4 0 0 1-2-3.500V9h7v2H7v1h7V7H5V6a2 2 0 0 1 2-2",
   rugby: "M20.500 3.500C17 2 10.600 2.500 6.500 6.500s-4.500 10.500-3 14c3.500 1.500 9.900 1 14-3s4.500-10.500 3-14m-5.600 11.400c-2.600 2.600-6.300 3.600-9 3.300-.2-2.700.700-6.500 3.300-9.100s6.300-3.500 9-3.300c.2 2.700-.700 6.500-3.300 9.100",
+  download: "M10.500 3h3v9h4L12 18l-5.500-6h4zM4 19h16v2.500H4z",
   aussie: "M12 2C7 2 3 6.500 3 12s4 10 9 10 9-4.500 9-10S17 2 12 2m1 14h-2v-2H9v-2h2v-1H9V9h2V7h2v2h2v2h-2v1h2v2h-2z",
 };
 
@@ -423,6 +424,12 @@ async function show() {
 }
 
 $("bell").append(icon("bell"));
+$("apk").append(icon("download"));
+// Only a server with a published app shows the button.
+api("android").then(({ version_name }) => {
+  const text = `Download the Android app (${version_name})`;
+  Object.assign($("apk"), { title: text, ariaLabel: text, hidden: false });
+}).catch(() => {});
 $("search").addEventListener("submit", (ev) => {
   ev.preventDefault();
   location.hash = `#/search/${encodeURIComponent(ev.target.q.value.trim())}`;

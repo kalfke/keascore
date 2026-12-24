@@ -78,6 +78,9 @@ is one, a dialog offers to download and install it. "Later" hides that version; 
 offers it. The app checks the SHA-256 of the download, and Android asks before each install. A debug build
 does not check by itself, because it has another key.
 
+For the first install, open the web app on the phone and use the download button at the top. The button shows
+only if the server has a published app.
+
 To publish a version, commit, and then:
 
 ```sh
