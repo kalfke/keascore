@@ -3,11 +3,11 @@ package app.keascore.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -31,6 +31,7 @@ data class AppRelease(
 interface AppReleases {
     /** The app on the server, or null if it has none. */
     suspend fun latestApp(): AppRelease?
+
     /** Writes the APK to [to]; [onBytes] gets the number of bytes so far. */
     suspend fun downloadApp(to: File, onBytes: (Long) -> Unit)
 }
@@ -73,7 +74,9 @@ class AppUpdater(
 
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+
     @Volatile private var lastCheck: Long? = null
+
     /** The check that runs now is one that the user asked for. */
     @Volatile private var byUser = false
 
@@ -94,7 +97,7 @@ class AppUpdater(
             return
         }
         val running = checkJob?.isActive == true
-        this.byUser = byUser || running && this.byUser
+        this.byUser = byUser || (running && this.byUser)
         val server = source() ?: return
         if (byUser) _state.update { it.copy(checking = true, upToDate = false, error = null) }
         if (running) return

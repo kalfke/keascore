@@ -137,7 +137,7 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
 
     // With no server, the copy on the phone has the followed events.
     val offline = state.events.values.filter {
-        it.date() == day || it.kind == "tournament" && it.lastDay != null && date in it.date().toString()..it.lastDay!!
+        it.date() == day || (it.kind == "tournament" && it.lastDay != null && date in it.date().toString()..it.lastDay!!)
     }.sortedBy { it.start }
     val answer = loaded.value
     val sports = state.catalog.sports
@@ -248,8 +248,10 @@ private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
             SportChips(sports, sport) { sport = it }
         }
         LazyVerticalGrid(
-            GridCells.Adaptive(160.dp), contentPadding = PaddingValues(bottom = 130.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            GridCells.Adaptive(160.dp),
+            contentPadding = PaddingValues(bottom = 130.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(shown, key = { it.id }) { f ->
                 Box(
@@ -419,12 +421,25 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
         }
         timeline(e, details)
         if (e.field.isNotEmpty()) {
-            item { Heading(if (e.kind == "card") "Fights" else if (e.status == Status.SCHEDULED) "Players" else if (e.isGolf) "Leaderboard" else "Result") }
+            item {
+                Heading(
+                    if (e.kind == "card") {
+                        "Fights"
+                    } else if (e.status == Status.SCHEDULED) {
+                        "Players"
+                    } else if (e.isGolf) {
+                        "Leaderboard"
+                    } else {
+                        "Result"
+                    },
+                )
+            }
             items(e.field) { x ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (x.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
                         .padding(start = 12.dp),
-                    Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+                    Arrangement.spacedBy(8.dp),
+                    Alignment.CenterVertically,
                 ) {
                     if (e.kind != "card") Text(x.pos, Modifier.width(34.dp), color = Kea.colors.dim, fontSize = 13.sp)
                     if (x.flag.isNotEmpty()) Logo(x.flag, x.name, 18.dp)
@@ -513,9 +528,15 @@ private fun LazyListScope.timeline(e: Event, d: Details?) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     val clock = @Composable { Text(p.clock, Modifier.width(46.dp), color = Kea.colors.dim, fontSize = 12.sp, textAlign = if (p.home) null else TextAlign.End) }
                     val sign = @Composable { Text(SIGNS[p.kind] ?: "•", color = Kea.colors.text) }
-                    if (p.home) { clock(); sign() }
+                    if (p.home) {
+                        clock()
+                        sign()
+                    }
                     Text(p.text, Modifier.weight(1f), color = Kea.colors.text, fontSize = 14.sp, textAlign = if (p.home) null else TextAlign.End)
-                    if (!p.home) { sign(); clock() }
+                    if (!p.home) {
+                        sign()
+                        clock()
+                    }
                 }
             }
         }

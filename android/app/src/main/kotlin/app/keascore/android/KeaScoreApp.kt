@@ -24,8 +24,12 @@ class KeaScoreApp : Application() {
         repo = Repo(this)
         val prefs = getSharedPreferences("updates", MODE_PRIVATE)
         updates = AppUpdater(
-            scope, BuildConfig.VERSION_CODE, File(cacheDir, "updates"), source = { repo.api },
-            skipped = { prefs.getInt("skipped", 0) }, setSkipped = { prefs.edit { putInt("skipped", it) } },
+            scope,
+            BuildConfig.VERSION_CODE,
+            File(cacheDir, "updates"),
+            source = { repo.api },
+            skipped = { prefs.getInt("skipped", 0) },
+            setSkipped = { prefs.edit { putInt("skipped", it) } },
         )
         SyncWorker.start(this)
         scope.launch {

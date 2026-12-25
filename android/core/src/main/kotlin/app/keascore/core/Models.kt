@@ -13,12 +13,23 @@ val KeaJson = Json {
 
 @Serializable
 enum class Status {
-    @SerialName("scheduled") SCHEDULED,
-    @SerialName("live") LIVE,
-    @SerialName("finished") FINISHED,
-    @SerialName("postponed") POSTPONED,
-    @SerialName("cancelled") CANCELLED,
-    @SerialName("removed") REMOVED,
+    @SerialName("scheduled")
+    SCHEDULED,
+
+    @SerialName("live")
+    LIVE,
+
+    @SerialName("finished")
+    FINISHED,
+
+    @SerialName("postponed")
+    POSTPONED,
+
+    @SerialName("cancelled")
+    CANCELLED,
+
+    @SerialName("removed")
+    REMOVED,
 }
 
 @Serializable

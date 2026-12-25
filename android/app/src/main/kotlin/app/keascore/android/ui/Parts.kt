@@ -86,8 +86,11 @@ private fun whenLines(e: Event, withDay: Boolean): Pair<String, String> {
             withDay -> clock(e.start)
             else -> ""
         }
+
         Status.LIVE -> e.clock.ifEmpty { "Live" }
+
         Status.FINISHED -> e.clock.ifEmpty { "Finished" }
+
         else -> e.clock
     }
     return top to low
@@ -125,7 +128,8 @@ fun Chips(list: List<Pair<String, Boolean>>, icons: List<ImageVector?> = emptyLi
             Row(
                 Modifier.clip(CircleShape).background(if (on) Kea.colors.chipOn else Kea.colors.chip)
                     .clickable { onClick(i) }.padding(horizontal = 16.dp, vertical = 9.dp),
-                Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+                Arrangement.spacedBy(6.dp),
+                Alignment.CenterVertically,
             ) {
                 icons.getOrNull(i)?.let { Icon(it, null, Modifier.size(18.dp), tint = color) }
                 Text(name, color = color, fontWeight = FontWeight.Medium, fontSize = 15.sp)
@@ -146,8 +150,11 @@ fun StarButton(state: LocalState, f: Follow, model: AppModel, modifier: Modifier
 fun Bell(name: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     IconButton(onClick, modifier.semantics { stateDescription = if (on) "On" else "Off" }) {
         val text = "Notifications for $name"
-        if (on) Icon(Icons.Default.Notifications, text, tint = Kea.colors.accent)
-        else Icon(painterResource(R.drawable.ic_bell_off), text, tint = Kea.colors.dim)
+        if (on) {
+            Icon(Icons.Default.Notifications, text, tint = Kea.colors.accent)
+        } else {
+            Icon(painterResource(R.drawable.ic_bell_off), text, tint = Kea.colors.dim)
+        }
     }
 }
 
@@ -164,7 +171,8 @@ fun FollowButtons(state: LocalState, f: Follow, model: AppModel) = Row {
 fun LeagueHeader(state: LocalState, league: League, model: AppModel, link: Boolean = true) {
     Row(
         Modifier.fillMaxWidth().clickable(link) { model.open(Screen.LeaguePage(league.id)) }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
     ) {
         LeagueLogo(league, 28.dp)
         Column(Modifier.weight(1f)) {
@@ -203,13 +211,18 @@ fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDa
             Column(Modifier.fillMaxWidth().background(Kea.colors.card).padding(bottom = 4.dp)) {
                 FavoriteHeader(state, league) { model.open(Screen.LeaguePage(league.id)) }
                 list.forEach { e ->
-                    val bell: (@Composable () -> Unit)? = if (!withBell) null else {
+                    val bell: (@Composable () -> Unit)? = if (!withBell) {
+                        null
+                    } else {
                         {
                             // The empty place keeps the scores in one column.
-                            if (e.status == Status.FINISHED) Box(Modifier.size(40.dp))
-                            else Bell(e.title, state.notifies(e), Modifier.size(40.dp).border(1.dp, Kea.colors.line, CircleShape)) {
-                                val (entry, on) = state.bellChange(e)
-                                model.follow(entry, on)
+                            if (e.status == Status.FINISHED) {
+                                Box(Modifier.size(40.dp))
+                            } else {
+                                Bell(e.title, state.notifies(e), Modifier.size(40.dp).border(1.dp, Kea.colors.line, CircleShape)) {
+                                    val (entry, on) = state.bellChange(e)
+                                    model.follow(entry, on)
+                                }
                             }
                         }
                     }
@@ -248,8 +261,12 @@ fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null,
             Text(top, color = Kea.colors.dim, fontSize = 12.sp, maxLines = 1)
             if (low.isNotEmpty()) {
                 Text(
-                    low, color = if (e.isLiveNow) Kea.colors.live else Kea.colors.dim, fontSize = 12.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, fontWeight = if (e.isLiveNow) FontWeight.SemiBold else null,
+                    low,
+                    color = if (e.isLiveNow) Kea.colors.live else Kea.colors.dim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (e.isLiveNow) FontWeight.SemiBold else null,
                 )
             }
         }
@@ -277,12 +294,27 @@ private fun SideRow(e: Event, s: Side, other: Side) = Row(Modifier.padding(verti
     Logo(s.logo, s.name, 20.dp)
     Text(s.name, Modifier.weight(1f), color = if (lost) Kea.colors.dim else Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (e.sport == "tennis") s.periods.forEach { Text(it, color = Kea.colors.dim, fontSize = 12.sp) }
-    Text(s.score, color = if (e.isLiveNow) Kea.colors.live else if (lost) Kea.colors.dim else Kea.colors.text, fontWeight = FontWeight.SemiBold)
+    Text(
+        s.score,
+        color = if (e.isLiveNow) {
+            Kea.colors.live
+        } else if (lost) {
+            Kea.colors.dim
+        } else {
+            Kea.colors.text
+        },
+        fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
 fun Cell(text: String, width: Int, bold: Boolean = false, color: Color = Kea.colors.text) = Text(
-    text, Modifier.width(width.dp), color = color, fontSize = 14.sp, textAlign = TextAlign.End, maxLines = 1,
+    text,
+    Modifier.width(width.dp),
+    color = color,
+    fontSize = 14.sp,
+    textAlign = TextAlign.End,
+    maxLines = 1,
     fontWeight = if (bold) FontWeight.SemiBold else null,
 )
 

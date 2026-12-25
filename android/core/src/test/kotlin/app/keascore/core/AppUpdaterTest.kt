@@ -36,7 +36,11 @@ class AppUpdaterTest {
     }
 
     private fun release(code: Int, apk: ByteArray) = AppRelease(
-        code, "0.1.$code", "abc1234", "2026-12-24T10:00:00+00:00", apk.size.toLong(),
+        code,
+        "0.1.$code",
+        "abc1234",
+        "2026-12-24T10:00:00+00:00",
+        apk.size.toLong(),
         MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) },
     )
 
@@ -46,6 +50,7 @@ class AppUpdaterTest {
         var error: Exception? = null
         var checks = 0
         var downloads = 0
+
         /** A download waits for this after its first half. */
         var gate: CompletableDeferred<Unit>? = null
         var checkGate: CompletableDeferred<Unit>? = null
@@ -121,19 +126,38 @@ class AppUpdaterTest {
 
     @Test
     fun `later is remembered for that version only`() {
-        updater().run { checkIfDue(); wait { it.open }; later(); assertFalse(state.value.open) }
+        updater().run {
+            checkIfDue()
+            wait { it.open }
+            later()
+            assertFalse(state.value.open)
+        }
         assertEquals(5, skipped)
-        updater().run { checkIfDue(); wait { it.release != null }; assertFalse("not again by itself", state.value.open) }
-        updater().run { checkNow(); wait { it.open } } // the user asks
+        updater().run {
+            checkIfDue()
+            wait { it.release != null }
+            assertFalse("not again by itself", state.value.open)
+        }
+        updater().run {
+            checkNow()
+            wait { it.open }
+        } // the user asks
         server.release = release(6, server.apk)
-        updater().run { checkIfDue(); wait { it.open } }
+        updater().run {
+            checkIfDue()
+            wait { it.open }
+        }
     }
 
     @Test
     fun `it checks at most once an hour`() {
         val u = updater(installed = 5)
-        fun check() { u.checkIfDue(); Thread.sleep(60) }
-        check(); check()
+        fun check() {
+            u.checkIfDue()
+            Thread.sleep(60)
+        }
+        check()
+        check()
         assertEquals(1, server.checks)
         time += 59 * 60_000
         check()
@@ -257,7 +281,9 @@ class AppUpdaterTest {
                 x.responseBody.write(apk, 0, 1000)
                 x.responseBody.flush()
                 stall.await()
-            } else x.responseBody.write(apk)
+            } else {
+                x.responseBody.write(apk)
+            }
             x.close()
         }
         http.start()

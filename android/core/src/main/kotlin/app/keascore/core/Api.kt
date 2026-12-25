@@ -70,6 +70,7 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) : AppRelea
                 call.cancel()
             }
         }
+
         // Only for the network: a full disk is another error.
         fun <T> network(block: () -> T): T = try {
             block()
@@ -106,7 +107,13 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) : AppRelea
 
     suspend fun follow(f: Follow, on: Boolean): Me {
         val fields = KeaJson.encodeToJsonElement(Follow.serializer(), f) as JsonObject
-        return put("follow", buildJsonObject { fields.forEach { (k, v) -> put(k, v) }; put("on", JsonPrimitive(on)) }.toString())
+        return put(
+            "follow",
+            buildJsonObject {
+                fields.forEach { (k, v) -> put(k, v) }
+                put("on", JsonPrimitive(on))
+            }.toString(),
+        )
     }
 
     suspend fun settings(s: Settings): Me = put("settings", KeaJson.encodeToString(Settings.serializer(), s))

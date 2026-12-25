@@ -14,11 +14,23 @@ class PlannerTest {
     private val t0 = 1_798_288_200_000L // 2026-12-26 12:30 UTC, 4:30 in Los Angeles
     private val chelsea = Follow("team", "soccer:363", "Chelsea")
     private val game = Event(
-        "espn:1", league = "soccer/eng.1", sport = "soccer", kind = "match", start = t0, hasLive = true,
-        home = Side("soccer:363", "Chelsea"), away = Side("soccer:1", "Arsenal"),
+        "espn:1",
+        league = "soccer/eng.1",
+        sport = "soccer",
+        kind = "match",
+        start = t0,
+        hasLive = true,
+        home = Side("soccer:363", "Chelsea"),
+        away = Side("soccer:1", "Arsenal"),
     )
     private val race = Event(
-        "cal:1", league = "cal/fe", sport = "motorsport", kind = "race", name = "Race", group = "Miami ePrix", start = t0,
+        "cal:1",
+        league = "cal/fe",
+        sport = "motorsport",
+        kind = "race",
+        name = "Race",
+        group = "Miami ePrix",
+        start = t0,
     )
 
     private fun state(vararg events: Event, settings: Settings = Settings(), follows: List<Follow> = listOf(chelsea, Follow("league", "cal/fe"), Follow("league", "golf/eur"))) =
@@ -103,7 +115,13 @@ class PlannerTest {
     @Test
     fun `each moment has its switch`() {
         val off = Settings(
-            start = false, score = false, period = false, redCard = false, leader = false, end = false, change = false,
+            start = false,
+            score = false,
+            period = false,
+            redCard = false,
+            leader = false,
+            end = false,
+            change = false,
         )
         val kinds = listOf("start", "score", "period", "red_card", "leader", "end", "change")
         kinds.forEach { assertTrue(it, Settings().allows(it) && !off.allows(it)) }

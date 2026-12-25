@@ -30,7 +30,9 @@ import java.io.IOException
  */
 class LiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     @Volatile private var loop: Job? = null
+
     @Volatile private var lastStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -89,6 +91,7 @@ class LiveService : Service() {
         when {
             home != null && away != null && home.score.isNotEmpty() ->
                 "${home.name} ${home.score} - ${away.score} ${away.name}  ${e.clock}".trim()
+
             else -> "${e.title}  ${e.clock}".trim()
         }
     }

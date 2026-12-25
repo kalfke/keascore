@@ -27,8 +27,13 @@ data class LocalState(
         // Without a full answer for a long time, old events would stay forever.
         merged.values.removeAll { it.status != Status.LIVE && maxOf(it.start, dayStart(it.lastDay) ?: 0) < now - 7 * DAY }
         return copy(
-            seq = a.seq, rev = a.rev, events = merged, follows = a.follows, settings = a.settings,
-            lastSync = now, started = started.filterValues { it > now - 2 * DAY },
+            seq = a.seq,
+            rev = a.rev,
+            events = merged,
+            follows = a.follows,
+            settings = a.settings,
+            lastSync = now,
+            started = started.filterValues { it > now - 2 * DAY },
         )
     }
 

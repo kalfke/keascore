@@ -266,7 +266,11 @@ private fun SearchField(model: AppModel, modifier: Modifier) {
         Box(Modifier.weight(1f)) {
             if (text.isEmpty()) Text("Search KeaScore", color = Color(0xFF6C6D7A))
             BasicTextField(
-                text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, cursorBrush = SolidColor(Color(0xFF374DF5)),
+                text,
+                { text = it },
+                Modifier.fillMaxWidth(),
+                singleLine = true,
+                cursorBrush = SolidColor(Color(0xFF374DF5)),
                 textStyle = TextStyle(color = Color(0xFF222226), fontSize = 16.sp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
@@ -308,4 +312,3 @@ private fun Connect(model: AppModel) {
         Button(connect, enabled = !busy && Api.parseServer(address) != null) { Text(if (busy) "Connecting…" else "Connect") }
     }
 }
-

@@ -29,7 +29,7 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
 
     /** All items of the plan, not sorted. */
     private fun items(s: LocalState): Sequence<Item> = s.events.values.asSequence()
-        .filter { it.status == Status.SCHEDULED || it.isGolf && it.status == Status.LIVE }
+        .filter { it.status == Status.SCHEDULED || (it.isGolf && it.status == Status.LIVE) }
         .filter { s.notifies(it) }
         .flatMap { e ->
             val begin = begin(e)
@@ -38,9 +38,11 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
                     Item(begin - s.settings.reminderMinutes * MINUTE, What.REMINDER, e).takeIf { s.settings.reminder },
                     Item(begin, What.START, e),
                 )
+
                 // Only the day is known: say it in the morning.
                 e.status == Status.SCHEDULED && s.settings.reminder ->
                     listOfNotNull(dayStart(e.tbd, zone)?.let { Item(it + 8 * HOUR, What.TODAY, e) })
+
                 else -> emptyList()
             }
         }
@@ -72,8 +74,10 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
                 } else {
                     null
                 }
+
                 What.TODAY -> Notice(e.id, "reminder", "Today: ${e.title}", "The start time is not known yet${from(s, e)}", at)
                     .takeIf { now - at < 14 * HOUR }
+
                 What.START -> if (s.settings.start && !hasLive(e) && now - at < 30 * MINUTE) plannedStart(s, e, at) else null
             }
         }

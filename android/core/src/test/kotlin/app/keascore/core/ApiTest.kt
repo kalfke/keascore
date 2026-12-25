@@ -21,8 +21,10 @@ class ApiTest {
 
     @Test
     fun `a sync keeps the path of the server and reads the news`() = runBlocking {
-        answer("""{"seq":7,"rev":2,"full":false,"events":[{"id":"espn:1","status":"live","tbd":null,"new_field":1}],
-            "moments":[{"seq":7,"event":"espn:1","kind":"score","title":"Goal!","text":"1 - 0","at":5}],"follows":[],"settings":{"score":false}}""")
+        answer(
+            """{"seq":7,"rev":2,"full":false,"events":[{"id":"espn:1","status":"live","tbd":null,"new_field":1}],
+            "moments":[{"seq":7,"event":"espn:1","kind":"score","title":"Goal!","text":"1 - 0","at":5}],"follows":[],"settings":{"score":false}}""",
+        )
         val a = api.sync(5, 2, 50)
         assertEquals("/scores/api/v1/sync?since=5&rev=2&wait=50", server.takeRequest().path)
         assertEquals(Status.LIVE, a.events.single().status)
@@ -44,8 +46,10 @@ class ApiTest {
 
     @Test
     fun `details and tables`() = runBlocking {
-        answer("""{"details":{"stats":[{"name":"Fouls","home":"4","away":"2"}],"lineups":[{"home":true,"formation":"4-3-3",
-            "starters":[{"name":"A","number":"1","position":"G","changed":false}],"bench":[]}],"plays":[{"clock":"7'","kind":"goal"}],"attendance":"9"}}""")
+        answer(
+            """{"details":{"stats":[{"name":"Fouls","home":"4","away":"2"}],"lineups":[{"home":true,"formation":"4-3-3",
+            "starters":[{"name":"A","number":"1","position":"G","changed":false}],"bench":[]}],"plays":[{"clock":"7'","kind":"goal"}],"attendance":"9"}}""",
+        )
         assertEquals("4-3-3", api.details("espn:1").details!!.lineups.single().formation)
         answer("""{"details":null}""")
         assertNull(api.details("espn:2").details)
