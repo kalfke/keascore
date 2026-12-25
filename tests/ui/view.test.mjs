@@ -1,7 +1,7 @@
 // node tests/ui/view.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SETTINGS, addDays, byLeague, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
+import { SETTINGS, addDays, bellChange, byLeague, notifies, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
 
 const event = (e) => ({ status: "scheduled", clock: "", kind: "match", field: [], start: Date.parse("2027-01-21T05:00Z"), ...e });
 
@@ -64,4 +64,19 @@ test("a tee time is a clock time, and other texts stay", () => {
 
 test("there is one switch for each type of notification", () => {
   assert.deepEqual(SETTINGS.map((s) => s[0]), ["reminder", "start", "score", "period", "red_card", "leader", "end", "change", "qualifying", "practice"]);
+});
+
+test("the bell of one event is an exception to the bells of its teams and league", () => {
+  const e = { id: "e", kind: "match", league: "l", home: { id: "h" }, away: { id: "a" }, field: [] };
+  const team = (notify) => ({ kind: "team", id: "h", notify });
+  const own = (notify) => ({ kind: "event", id: "e", notify });
+  assert.equal(notifies(e, [team(true)], {}), true);
+  assert.equal(notifies(e, [team(false)], {}), false);
+  assert.equal(notifies(e, [team(false), { kind: "league", id: "l", notify: true }], {}), true);
+  assert.equal(notifies(e, [team(true), own(false)], {}), false);
+  assert.equal(notifies({ ...e, kind: "practice" }, [team(true)], { practice: false }), false);
+  assert.equal(notifies({ ...e, kind: "practice" }, [team(true), own(true)], { practice: false }), true);
+  // Off, and then back to the usual state without an entry
+  assert.deepEqual(bellChange(e, [team(true)], {}), { kind: "event", id: "e", notify: false, on: true });
+  assert.deepEqual(bellChange(e, [team(true), own(false)], {}), { kind: "event", id: "e", notify: true, on: false });
 });

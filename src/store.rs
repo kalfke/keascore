@@ -178,6 +178,10 @@ impl Store {
         clean_db(&self.db, now).await?;
         inner.events.retain(|_, e| e.start >= now - KEEP);
         inner.moments.retain(|m| m.at >= now - 2 * DAY);
+        let Inner {
+            events, follows, ..
+        } = &mut *inner;
+        follows.retain(|f| f.kind != "event" || events.contains_key(&f.id));
         Ok(())
     }
 
@@ -246,13 +250,33 @@ impl Store {
         self.new_rev(&mut inner).await
     }
 
+    /// The bells of single events go with their last favorite: an old one must not silence a
+    /// match when the favorite comes back.
     pub async fn unfollow(&self, id: &str) -> Result<()> {
         let mut inner = self.inner.write().await;
-        sqlx::query("DELETE FROM follows WHERE id = ?")
-            .bind(id)
-            .execute(&self.db)
-            .await?;
-        inner.follows.retain(|f| f.id != id);
+        let kept: Vec<Follow> = inner
+            .follows
+            .iter()
+            .filter(|f| f.id != id)
+            .cloned()
+            .collect();
+        let has_use = |f: &Follow| {
+            f.kind != "event" || inner.events.get(&f.id).is_some_and(|e| e.followed(&kept))
+        };
+        let (kept, gone): (Vec<_>, Vec<_>) = inner
+            .follows
+            .iter()
+            .cloned()
+            .partition(|f| f.id != id && has_use(f));
+        let mut tx = self.db.begin().await?;
+        for f in &gone {
+            sqlx::query("DELETE FROM follows WHERE id = ?")
+                .bind(&f.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        inner.follows = kept;
         self.new_rev(&mut inner).await
     }
 
@@ -289,6 +313,12 @@ async fn clean_db(db: &SqlitePool, now: i64) -> Result<()> {
     sqlx::query("DELETE FROM checks WHERE event_id NOT IN (SELECT id FROM events)")
         .execute(db)
         .await?;
+    // The bells of old events
+    sqlx::query(
+        "DELETE FROM follows WHERE data ->> 'kind' = 'event' AND id NOT IN (SELECT id FROM events)",
+    )
+    .execute(db)
+    .await?;
     // The times of old score requests, and match pages of the last season
     sqlx::query(
         "DELETE FROM kv WHERE (key LIKE 'at:live:%' AND CAST(value AS INTEGER) < ?1 - 86400000)

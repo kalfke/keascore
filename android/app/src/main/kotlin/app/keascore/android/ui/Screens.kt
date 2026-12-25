@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
@@ -102,8 +101,8 @@ private fun LazyListScope.problem(error: String?) {
     if (error != null) item { Text(error, Modifier.fillMaxWidth().padding(6.dp), color = Kea.colors.live, fontSize = 13.sp) }
 }
 
-private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events: List<Event>, withDay: Boolean = false) =
-    items(groups(state, events)) { (league, list) -> LeagueCard(state, league, list, model, withDay) }
+private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events: List<Event>, withDay: Boolean = false, withBell: Boolean = false) =
+    items(groups(state, events)) { (league, list) -> LeagueCard(state, league, list, model, withDay, withBell) }
 
 // ----- Matches -----
 
@@ -183,10 +182,10 @@ private fun FavoriteMatches(state: LocalState, model: AppModel) {
     Page {
         if (events.isEmpty()) item { Empty("No matches yet.") }
         if (live.isNotEmpty()) item { Heading("Live") }
-        leagueCards(state, model, live)
+        leagueCards(state, model, live, withBell = true)
         next.forEach { (day, list) ->
             item { Heading(longDay(day)) }
-            leagueCards(state, model, list)
+            leagueCards(state, model, list, withBell = true)
         }
         if (past.isNotEmpty()) item { Heading("Results") }
         leagueCards(state, model, past, withDay = true)
@@ -213,7 +212,7 @@ private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
                         .clickable { model.open(if (kind == "team") Screen.TeamPage(f.id) else Screen.LeaguePage(f.id)) },
                 ) {
                     Text(state.sportName(f.sport), Modifier.padding(12.dp), color = Kea.colors.dim, fontSize = 11.sp)
-                    StarButton(state, f, model, Modifier.align(Alignment.TopEnd))
+                    FollowButtons(state, f, model, Modifier.align(Alignment.TopEnd))
                     Column(Modifier.align(Alignment.BottomCenter).padding(12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
                         Logo(f.logo, f.name, 44.dp)
                         Text(f.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -263,6 +262,7 @@ fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
     Page {
         problem(loaded.error)
         if (tab == 0) {
+            item { Card { LeagueHeader(state, league, model, link = false) } }
             val events = loaded.value?.events ?: state.events.values.filter { it.league == id }.sortedBy { it.start }
             if (loaded.value != null && events.isEmpty()) item { Empty("No events in the calendar of this competition now.") }
             nextAndPast(state, model, events)
@@ -309,13 +309,7 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
                 Row(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Logo(team?.logo ?: follow?.logo.orEmpty(), name, 48.dp)
                     Text(name, Modifier.weight(1f), color = Kea.colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    if (follow != null) {
-                        IconButton({ model.follow(follow.copy(notify = !follow.notify), true) }) {
-                            val text = if (follow.notify) "Turn notifications off" else "Turn notifications on"
-                            Icon(Icons.Default.Notifications, text, tint = if (follow.notify) Kea.colors.accent else Kea.colors.dim)
-                        }
-                    }
-                    StarButton(state, follow ?: Follow("team", id, name, team?.logo.orEmpty(), team?.sport.orEmpty()), model)
+                    FollowButtons(state, follow ?: Follow("team", id, name, team?.logo.orEmpty(), team?.sport.orEmpty()), model)
                 }
             }
         }
@@ -345,7 +339,7 @@ fun SearchScreen(state: LocalState, model: AppModel, text: String) {
                                 Text(t.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold)
                                 Text(state.league(t.league).name, color = Kea.colors.dim, fontSize = 12.sp)
                             }
-                            StarButton(state, Follow("team", t.id, t.name, t.logo, t.sport), model)
+                            FollowButtons(state, Follow("team", t.id, t.name, t.logo, t.sport), model)
                         }
                     }
                 }

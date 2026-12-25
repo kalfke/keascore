@@ -68,6 +68,21 @@ export function byLeague(events, leagues, followed) {
 export const isFollowed = (e, ids) =>
   ids.has(e.league) || [e.home, e.away].some((s) => s && ids.has(s.id)) || e.field.some((x) => ids.has(x.id));
 
+/** True if the phone gives notifications for this event: its own bell, or else those of its teams and league. */
+export function notifies(e, follows, settings) {
+  const own = follows.find((f) => f.kind === "event" && f.id === e.id);
+  return own ? own.notify : usualBell(e, follows, settings);
+}
+
+const usualBell = (e, follows, settings) =>
+  settings[e.kind] !== false && isFollowed(e, new Set(follows.filter((f) => f.kind !== "event" && f.notify).map((f) => f.id)));
+
+/** The request that changes the bell of one event. The usual state needs no entry. */
+export function bellChange(e, follows, settings) {
+  const notify = !notifies(e, follows, settings);
+  return { kind: "event", id: e.id, notify, on: notify !== usualBell(e, follows, settings) };
+}
+
 /** The number in "54.3" or "12/30", for the bars of the statistics. */
 export function shares(home, away) {
   const [h, a] = [home, away].map((x) => Math.max(0, parseFloat(x) || 0));

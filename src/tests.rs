@@ -902,3 +902,145 @@ async fn team_and_event_pages() {
             > 60
     );
 }
+
+#[tokio::test]
+async fn a_favorite_without_the_bell_stays_in_the_list() {
+    let s = Server::new().await;
+    s.put(game(
+        "espn:1",
+        (CHELSEA, "1"),
+        ("soccer:1", "0"),
+        Status::Live,
+    ))
+    .await;
+    for (kind, id) in [("team", CHELSEA), ("league", "golf/eur")] {
+        let body = json!({"on": true, "kind": kind, "id": id, "notify": false});
+        let (status, me) = s.call("PUT", "/api/v1/follow", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        let f = me["follows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .unwrap();
+        assert_eq!(f["notify"], false);
+    }
+    // The phone still gets its events, and knows that the bell is off.
+    let sync = s.get("/api/v1/sync").await;
+    assert_eq!(sync["events"][0]["id"], "espn:1");
+    let f = sync["follows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == CHELSEA)
+        .unwrap();
+    assert_eq!(f["notify"], false);
+}
+
+#[tokio::test]
+async fn the_bell_of_one_match_is_no_favorite() {
+    let s = Server::new().await;
+    s.put(game(
+        "espn:1",
+        ("soccer:2", "1"),
+        ("soccer:1", "0"),
+        Status::Live,
+    ))
+    .await;
+    let body =
+        |id: &str, on: bool| Some(json!({"on": on, "kind": "event", "id": id, "notify": true}));
+    let (_, me) = s.call("PUT", "/api/v1/follow", body("espn:1", true)).await;
+    let bell = |me: &Value| {
+        me["follows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "event")
+    };
+    assert!(bell(&me));
+    let sync = s.get("/api/v1/sync").await;
+    let is_there = |v: &Value| {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "espn:1")
+    };
+    let league = s
+        .state
+        .store
+        .read()
+        .await
+        .follows
+        .iter()
+        .any(|f| f.id == "soccer/eng.1");
+    assert_eq!(is_there(&sync), league);
+    assert_eq!(
+        s.call("PUT", "/api/v1/follow", body("no", true)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, me) = s.call("PUT", "/api/v1/follow", body("espn:1", false)).await;
+    assert!(!bell(&me));
+
+    // It goes with its event.
+    s.call("PUT", "/api/v1/follow", body("espn:1", true)).await;
+    s.state.sched.clean(now() + 121 * 86_400_000).await.unwrap();
+    assert!(!bell(&s.get("/api/v1/me").await));
+    let sql = "SELECT count(*) FROM follows WHERE data LIKE '%event%'";
+    let n: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&s.state.store.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn the_bell_of_a_match_goes_with_its_last_favorite() {
+    let s = Server::new().await;
+    s.put(game(
+        "espn:1",
+        ("soccer:901", "1"),
+        ("soccer:902", "0"),
+        Status::Live,
+    ))
+    .await;
+    let follow = |on: bool, kind: &str, id: &str| {
+        s.call(
+            "PUT",
+            "/api/v1/follow",
+            Some(json!({"on": on, "kind": kind, "id": id, "notify": false})),
+        )
+    };
+    let bells = |me: Value| {
+        me["follows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "event")
+            .count()
+    };
+    follow(false, "league", "soccer/eng.1").await;
+    follow(true, "team", "soccer:901").await;
+    follow(true, "team", "soccer:902").await;
+    assert_eq!(bells(follow(true, "event", "espn:1").await.1), 1);
+    assert_eq!(
+        bells(follow(false, "team", "soccer:901").await.1),
+        1,
+        "the other team is a favorite"
+    );
+    assert_eq!(bells(follow(false, "team", "soccer:902").await.1), 0);
+    let sql = "SELECT count(*) FROM follows WHERE id = 'espn:1'";
+    let n: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&s.state.store.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let (status, _) = s
+        .call(
+            "PUT",
+            "/api/v1/follow",
+            Some(json!({"on": true, "kind": "x", "id": "1"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

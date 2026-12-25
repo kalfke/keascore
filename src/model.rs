@@ -124,7 +124,8 @@ pub struct Team {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Follow {
-    /// `team` (also a player) or `league`
+    /// `team` (also a player), `league`, or `event`: only the bell of one event, in place of the
+    /// bells of its teams and league
     pub kind: String,
     pub id: String,
     #[serde(default)]
@@ -189,12 +190,10 @@ impl Event {
     }
 
     pub fn followed(&self, follows: &[Follow]) -> bool {
-        follows.iter().any(|f| {
-            if f.kind == "league" {
-                f.id == self.league
-            } else {
-                self.has_team(&f.id)
-            }
+        follows.iter().any(|f| match f.kind.as_str() {
+            "league" => f.id == self.league,
+            "team" => self.has_team(&f.id),
+            _ => false,
         })
     }
 

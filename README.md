@@ -57,7 +57,7 @@ The page **Settings → Sources** shows the requests of today and all difference
 cargo run                         # http://localhost:8080
 cargo test                        # server; sends no requests
 cargo llvm-cov                    # the same with coverage
-node tests/ui/view.test.mjs       # web app rules
+node --test tests/ui/              # web app
 (cd android && ./gradlew :core:test -Pkeascore.coreOnly=true)   # Android rules, on any JVM
 ```
 
@@ -70,6 +70,13 @@ cd android
 ./gradlew :app:assembleDebug      # on ARM64 Linux: muvm -- bash -c "cd $PWD && ./gradlew --no-daemon :app:assembleDebug"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### Favorites and bells
+
+The star puts a team, player or competition in the favorites. The bell next to it turns the notifications on or
+off, so that a favorite can be silent. One bell is enough: a match gives notifications if one of its teams or its
+competition has the bell on. In the matches of the favorites, each match also has its own bell, which decides for
+that match only.
 
 ### Updates of the app
 

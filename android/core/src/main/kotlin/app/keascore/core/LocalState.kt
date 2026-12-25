@@ -32,9 +32,17 @@ data class LocalState(
         )
     }
 
-    /** True if notifications are on for a team or league of this event, and for its type of session. */
-    fun notifies(e: Event): Boolean =
-        settings.allowsSession(e.kind) && follows.any { it.notify && e.isFollowed(setOf(it.id)) }
+    /** True if notifications are on for this event: its own bell, or else those of its teams and league. */
+    fun notifies(e: Event): Boolean = follows.find { it.kind == "event" && it.id == e.id }?.notify ?: usualBell(e)
+
+    private fun usualBell(e: Event) =
+        settings.allowsSession(e.kind) && follows.any { it.kind != "event" && it.notify && e.isFollowed(setOf(it.id)) }
+
+    /** The entry that changes the bell of one event, and false if it must go: the usual state needs no entry. */
+    fun bellChange(e: Event): Pair<Follow, Boolean> {
+        val notify = !notifies(e)
+        return Follow("event", e.id, e.title, sport = e.sport, notify = notify) to (notify != usualBell(e))
+    }
 
     companion object {
         const val MINUTE = 60_000L

@@ -248,6 +248,7 @@ impl Scheduler {
         let sportsdb = self.fetch.is_ready(SPORTSDB);
         for f in follows
             .iter()
+            .filter(|f| f.kind == "team")
             .filter_map(|f| f.id.strip_prefix("sdb:"))
             .filter(|_| sportsdb)
         {
@@ -631,6 +632,7 @@ fn has_teams(l: &League) -> bool {
 fn is_followed(l: &League, follows: &[Follow]) -> bool {
     follows.iter().any(|f| match f.kind.as_str() {
         "league" => f.id == l.id,
+        "event" => false,
         _ => {
             f.id.starts_with(&format!("{}:", l.id))
                 || (f.id.starts_with("soccer:") && l.sport == "soccer" && l.source == Source::Espn)

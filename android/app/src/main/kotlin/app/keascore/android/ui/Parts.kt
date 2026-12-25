@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.keascore.android.R
 import app.keascore.core.Event
 import app.keascore.core.Follow
 import app.keascore.core.League
@@ -122,16 +125,34 @@ fun StarButton(state: LocalState, f: Follow, model: AppModel, modifier: Modifier
 }
 
 @Composable
-fun LeagueHeader(state: LocalState, league: League, model: AppModel) {
+fun Bell(name: String, on: Boolean, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.semantics { stateDescription = if (on) "On" else "Off" }) {
+        val text = "Notifications for $name"
+        if (on) Icon(Icons.Default.Notifications, text, tint = Kea.colors.accent)
+        else Icon(painterResource(R.drawable.ic_bell_off), text, tint = Kea.colors.dim)
+    }
+}
+
+/** The star, and for a favorite also the bell: a favorite without the bell gives no notifications. */
+@Composable
+fun FollowButtons(state: LocalState, f: Follow, model: AppModel, modifier: Modifier = Modifier) = Row(modifier) {
+    val follow = state.follows.find { it.id == f.id }
+    if (follow != null) Bell(follow.name, follow.notify) { model.follow(follow.copy(notify = !follow.notify), true) }
+    StarButton(state, f, model)
+}
+
+/** [link]: false on the page of the league itself. */
+@Composable
+fun LeagueHeader(state: LocalState, league: League, model: AppModel, link: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().clickable { model.open(Screen.LeaguePage(league.id)) }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth().clickable(link) { model.open(Screen.LeaguePage(league.id)) }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(league.country.ifEmpty { state.sportName(league.sport) }, color = Kea.colors.dim, fontSize = 12.sp)
             Text(league.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold)
         }
-        StarButton(state, Follow("league", league.id, league.name, sport = league.sport), model)
+        FollowButtons(state, Follow("league", league.id, league.name, sport = league.sport), model)
     }
 }
 
@@ -144,13 +165,24 @@ fun groups(state: LocalState, events: List<Event>): List<Pair<League, List<Event
     .sortedWith(compareBy({ it.first.id !in state.followIds }, { it.first.rank }))
 
 @Composable
-fun LeagueCard(state: LocalState, league: League, events: List<Event>, model: AppModel, withDay: Boolean = false) = Card {
+fun LeagueCard(state: LocalState, league: League, events: List<Event>, model: AppModel, withDay: Boolean = false, withBell: Boolean = false) = Card {
     LeagueHeader(state, league, model)
-    events.forEach { Line(); EventRow(it, withDay) { model.open(Screen.EventPage(it.id)) } }
+    events.forEach { e ->
+        Line()
+        val bell: (@Composable () -> Unit)? = if (!withBell) null else {
+            {
+                Bell(e.title, state.notifies(e)) {
+                    val (entry, on) = state.bellChange(e)
+                    model.follow(entry, on)
+                }
+            }
+        }
+        EventRow(e, withDay, bell) { model.open(Screen.EventPage(e.id)) }
+    }
 }
 
 @Composable
-fun EventRow(e: Event, withDay: Boolean, onClick: () -> Unit) {
+fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val (top, low) = whenLines(e, withDay)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 58.dp).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -179,6 +211,7 @@ fun EventRow(e: Event, withDay: Boolean, onClick: () -> Unit) {
                 }
             }
         }
+        bell?.invoke()
     }
 }
 

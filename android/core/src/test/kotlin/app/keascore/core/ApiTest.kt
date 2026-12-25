@@ -54,6 +54,19 @@ class ApiTest {
     }
 
     @Test
+    fun `days, events, teams and searches`() = runBlocking {
+        answer("""{"events":[{"id":"espn:1"}],"live":{"soccer":2}}""")
+        assertEquals(2, api.day(1, 2, "2026-12-25").live["soccer"])
+        assertEquals("/scores/api/v1/day?from=1&to=2&date=2026-12-25", server.takeRequest().path)
+        answer("""{"event":{"id":"cal:1"},"weekend":[{"id":"cal:1"},{"id":"cal:2"}]}""")
+        assertEquals(2, api.event("cal:1").weekend.size)
+        answer("""{"team":{"id":"soccer:363","name":"Chelsea","sport":"soccer"},"events":[]}""")
+        assertEquals("Chelsea", api.team("soccer:363").team.name)
+        answer("""{"leagues":[],"teams":[{"id":"soccer:363","name":"Chelsea","league":"soccer/eng.1"}]}""")
+        assertEquals("soccer/eng.1", api.search("chel").teams.single().league)
+    }
+
+    @Test
     fun `errors have a text for the user`() = runBlocking {
         answer("", 502)
         assertEquals(502, (runCatching { api.catalog() }.exceptionOrNull() as ApiException).code)

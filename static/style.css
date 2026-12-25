@@ -61,6 +61,7 @@ h1 { font-size: 20px; margin: 0; } h2 { font-size: 16px; margin: 8px 4px 0; } h3
 .league > a, .grow { flex: 1; min-width: 0; }
 .league small { display: block; color: var(--dim); font-size: 12px; } .league b { font-weight: 600; }
 .star { color: var(--dim); display: grid; place-items: center; width: 40px; height: 40px; margin: -8px -8px -8px 0; }
+.marks { display: flex; flex: none; gap: 8px; }
 .star[aria-pressed=true] { color: var(--accent); }
 
 .row { display: flex; align-items: center; gap: 12px; padding: 9px 14px; min-height: 58px; }
@@ -71,6 +72,7 @@ h1 { font-size: 20px; margin: 0; } h2 { font-size: 16px; margin: 8px 4px 0; } h3
 .live { color: var(--live) !important; font-weight: 600; }
 .side { display: flex; align-items: center; gap: 8px; line-height: 1.7; }
 .side span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .ph { flex: none; }
 .side.lost { color: var(--dim); } .side b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .side .p { color: var(--dim); font-size: 12px; min-width: 14px; text-align: right; font-weight: 400; }
 .logo { object-fit: contain; flex: none; }
@@ -78,10 +80,10 @@ h1 { font-size: 20px; margin: 0; } h2 { font-size: 16px; margin: 8px 4px 0; } h3
 .lead { font-size: 13px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
-.tile { position: relative; background: var(--card); border-radius: 14px; padding: 16px 10px; text-align: center; display: grid; justify-items: center; gap: 14px;
+.tile { position: relative; background: var(--card); border-radius: 14px; padding: 42px 10px 16px; text-align: center; display: grid; justify-items: center; gap: 14px;
   font-weight: 600; min-height: 126px; }
 .tile > svg.i { position: absolute; top: 12px; left: 12px; width: 18px; height: 18px; color: var(--dim); }
-.tile .star { position: absolute; top: 12px; right: 12px; }
+.tile .marks { position: absolute; top: 12px; right: 12px; }
 .tile.add { background: var(--accent-soft); color: var(--accent); }
 
 .score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; text-align: center; gap: 8px; padding: 18px 12px; }

@@ -326,8 +326,10 @@ struct FollowBody {
 
 async fn follow(State(st): State<AppState>, Json(b): Json<FollowBody>) -> ApiResult<Json<Value>> {
     let mut f = b.follow;
-    if f.id.is_empty() || !matches!(f.kind.as_str(), "team" | "league") {
-        return Err(ApiError::BadRequest("kind must be team or league".into()));
+    if f.id.is_empty() || !matches!(f.kind.as_str(), "team" | "league" | "event") {
+        return Err(ApiError::BadRequest(
+            "kind must be team, league or event".into(),
+        ));
     }
     if !b.on {
         st.store.unfollow(&f.id).await?;
@@ -337,6 +339,9 @@ async fn follow(State(st): State<AppState>, Json(b): Json<FollowBody>) -> ApiRes
         let l = catalog::league(&f.id).ok_or(ApiError::NotFound)?;
         f.name = l.name.into();
         f.sport = l.sport.into();
+    } else if f.kind == "event" {
+        let e = st.store.event(&f.id).await.ok_or(ApiError::NotFound)?;
+        (f.name, f.logo, f.sport) = (e.name.clone(), String::new(), e.sport.clone());
     } else if let Some(t) = st.store.read().await.teams.get(&f.id) {
         f.name.clone_from(&t.name);
         f.logo.clone_from(&t.logo);

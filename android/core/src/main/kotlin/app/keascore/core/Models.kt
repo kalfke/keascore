@@ -100,6 +100,7 @@ data class Moment(
 
 @Serializable
 data class Follow(
+    /** `team` (also a player), `league`, or `event`: only the bell of one event. */
     val kind: String,
     val id: String,
     val name: String = "",

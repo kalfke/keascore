@@ -1,5 +1,5 @@
 import {
-  SETTINGS, addDays, byLeague, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, shares, shortDay, startOf, when,
+  SETTINGS, addDays, bellChange, byLeague, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, when,
 } from "./view.js";
 
 const PATHS = {
@@ -88,10 +88,28 @@ function star(kind, id, name) {
     onclick: async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      await run(async () => setMe(await api("follow", { on: !on, kind, id, name })));
-      show();
+      await run(async () => (setMe(await api("follow", { on: !on, kind, id, name })), show()));
     },
   }, icon("star"));
+}
+
+function bell(name, on, change) {
+  return h("button", {
+    className: "star", type: "button", "aria-pressed": String(on), "aria-label": `Notifications for ${name}`, title: `Notifications: ${on ? "on" : "off"}`,
+    onclick: async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      await run(async () => (setMe(await api("follow", change())), show()));
+    },
+  }, icon(on ? "bell" : "belloff"));
+}
+
+/** The star, and for a favorite also the bell: a favorite without the bell gives no notifications. */
+function marks(kind, id, name) {
+  const f = state.follows.find((x) => x.id === id);
+  return h("span", { className: "marks" },
+    f && bell(name, f.notify, () => ({ ...f, on: true, notify: !f.notify })),
+    star(kind, id, name));
 }
 
 /** Runs an action, and shows its error on the page. */
@@ -110,7 +128,8 @@ function showError(e) {
 
 // ----- Parts -----
 
-function eventRow(e, withDay) {
+/** `withBell`: for a favorite event that is not over. */
+function eventRow(e, withDay, withBell) {
   const w = when(e, withDay);
   const time = h("div", { className: "when" }, h("div", {}, w.top), h("div", { className: w.live ? "live" : "" }, w.low));
   let body;
@@ -126,7 +145,8 @@ function eventRow(e, withDay) {
     const top = leaders(e);
     body = [h("div", { className: "side" }, h("span", {}, t.main)), t.sub && h("div", { className: "lead" }, t.sub), top && h("div", { className: "lead" }, top)];
   }
-  return h("a", { className: "row", href: link("event", e.id) }, time, h("div", { className: "grow" }, body));
+  return h("a", { className: "row", href: link("event", e.id) }, time, h("div", { className: "grow" }, body),
+    withBell && bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings)));
 }
 
 function leagueHead(id, name) {
@@ -134,11 +154,11 @@ function leagueHead(id, name) {
   return h("div", { className: "league" },
     h("span", { className: "badge" }, icon(l.sport)),
     h("a", { href: link("league", id) }, l.country && h("small", {}, l.country), h("b", {}, name ?? l.name)),
-    star("league", id, l.name));
+    marks("league", id, l.name));
 }
 
-const groups = (events, withDay) =>
-  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id), list.map((e) => eventRow(e, withDay))));
+const groups = (events, withDay, withBell) =>
+  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id), list.map((e) => eventRow(e, withDay, withBell))));
 
 function tabs(list) {
   $("tabs").replaceChildren(...list.map((t) =>
@@ -210,8 +230,8 @@ async function favoritesPage() {
       days.set(d, [...(days.get(d) ?? []), e]);
     }
     return [
-      live.length > 0 && [h("h2", {}, "Live"), ...groups(live)],
-      [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list)]),
+      live.length > 0 && [h("h2", {}, "Live"), ...groups(live, false, true)],
+      [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list, false, true)]),
       past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true)],
       !events.length && empty("No matches yet. The server can still be loading its calendars."),
     ];
@@ -225,7 +245,7 @@ async function favoritesPage() {
     chips([{ name: "All sports", on: fav.sport === "all", go: pick("all") }, ...used.map((s) => ({ name: s.name, icon: s.id, on: fav.sport === s.id, go: pick(s.id) }))]),
     h("div", { className: "grid" },
       all.filter((f) => fav.sport === "all" || f.sport === fav.sport).map((f) =>
-        h("a", { className: "tile", href: link(kind, f.id) }, icon(f.sport), kind === "team" ? logo(f.logo, f.name, 48) : h("span", { className: "ph pad" }, icon("cup")), h("span", {}, f.name), star(kind, f.id, f.name))),
+        h("a", { className: "tile", href: link(kind, f.id) }, icon(f.sport), kind === "team" ? logo(f.logo, f.name, 48) : h("span", { className: "ph pad" }, icon("cup")), h("span", {}, f.name), marks(kind, f.id, f.name))),
       h("a", { className: "tile add", href: kind === "team" ? "#/search" : "#/leagues" }, h("span", {}, icon("plus")), "Add")),
   ];
 }
@@ -337,12 +357,9 @@ async function teamPage(id) {
   const { team, events } = await api(`team?id=${encodeURIComponent(id)}`);
   const { past, next } = split(events);
   tabs([{ name: state.sports.find((s) => s.id === team.sport)?.name ?? "Team", on: true }]);
-  const f = state.follows.find((x) => x.id === id);
   return [
     h("section", { className: "card league" }, logo(team.logo, team.name, 48), h("h1", { className: "grow" }, team.name),
-      f && h("button", { className: "star", type: "button", "aria-pressed": String(f.notify), "aria-label": f.notify ? "Turn notifications off" : "Turn notifications on",
-        onclick: () => run(async () => (setMe(await api("follow", { ...f, on: true, notify: !f.notify })), show())) }, icon(f.notify ? "bell" : "belloff")),
-      star("team", id, team.name)),
+      marks("team", id, team.name)),
     next.length > 0 && [h("h2", {}, "Next"), ...groups(next, true)],
     past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true)],
     !events.length && empty("No matches in the calendar for this team now."),
@@ -359,7 +376,7 @@ async function searchPage(q) {
   return [
     r.leagues.length > 0 && [h("h2", {}, "Competitions"), h("section", { className: "card" }, r.leagues.map((l) => leagueHead(l.id)))],
     r.teams.length > 0 && [h("h2", {}, "Teams and players"), h("section", { className: "card" }, r.teams.map((t) =>
-      h("div", { className: "league" }, logo(t.logo, t.name, 28), h("a", { href: link("team", t.id) }, h("b", {}, t.name), h("small", {}, league(t.league).name)), star("team", t.id, t.name))))],
+      h("div", { className: "league" }, logo(t.logo, t.name, 28), h("a", { href: link("team", t.id) }, h("b", {}, t.name), h("small", {}, league(t.league).name)), marks("team", t.id, t.name))))],
     !r.leagues.length && !r.teams.length && empty(`Nothing found for “${q}”.`),
   ];
 }
@@ -370,7 +387,7 @@ function settingsPage() {
   const minutes = h("select", { "aria-label": "Minutes before the start", onchange: (ev) => save({ reminder_minutes: +ev.target.value }) },
     [5, 10, 15, 30, 60, 120].map((m) => h("option", { value: m, selected: m === state.settings.reminder_minutes }, m < 60 ? `${m} min` : `${m / 60} h`)));
   return [
-    h("p", { className: "dim" }, "These switches are for the notifications of the Android app. They apply to all that you follow."),
+    h("p", { className: "dim" }, "These switches are for the notifications of the Android app. They apply to each favorite with its bell on."),
     h("section", { className: "card" }, SETTINGS.map(([key, name, text]) =>
       h("label", { className: "set" }, h("div", { className: "grow" }, name, h("small", {}, text)), key === "reminder" && minutes,
         h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.settings[key], onchange: (ev) => save({ [key]: ev.target.checked }) })))),

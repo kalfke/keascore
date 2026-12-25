@@ -76,6 +76,41 @@ class PlannerTest {
     }
 
     @Test
+    fun `the bell of one event is an exception`() {
+        val off = state(game).bellChange(game)
+        assertEquals(false to true, off.first.notify to off.second)
+        val muted = state(game, follows = listOf(chelsea, off.first))
+        assertNull(planner.next(muted, t0 - DAY))
+        assertTrue(planner.live(muted, t0).isEmpty())
+        assertEquals("back to the usual state: no entry", false, muted.bellChange(game).second)
+
+        val quiet = state(game, follows = listOf(chelsea.copy(notify = false)))
+        val on = quiet.bellChange(game)
+        assertEquals(true to true, on.first.notify to on.second)
+        assertEquals(t0 - 30 * MINUTE, planner.next(quiet.copy(follows = quiet.follows + on.first), t0 - DAY))
+    }
+
+    @Test
+    fun `a race session follows its switch, but its own bell decides`() {
+        val quali = race.copy(kind = "qualifying")
+        val s = state(quali, settings = Settings(qualifying = false))
+        assertEquals(false, s.notifies(quali))
+        val (entry, on) = s.bellChange(quali)
+        assertEquals(true to true, entry.notify to on)
+        assertTrue(s.copy(follows = s.follows + entry).notifies(quali))
+    }
+
+    @Test
+    fun `each moment has its switch`() {
+        val off = Settings(
+            start = false, score = false, period = false, redCard = false, leader = false, end = false, change = false,
+        )
+        val kinds = listOf("start", "score", "period", "red_card", "leader", "end", "change")
+        kinds.forEach { assertTrue(it, Settings().allows(it) && !off.allows(it)) }
+        assertEquals(false, off.wantsLive)
+    }
+
+    @Test
     fun `a race without live data starts by the clock, and only one time`() {
         val s = state(race)
         val n = planner.due(s, t0).single { it.kind == "start" }
