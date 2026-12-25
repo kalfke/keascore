@@ -1,4 +1,11 @@
+<!-- A whistle. The same drawing is in static/icon.svg and in ic_notification.xml. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="10" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M34,35V73M65,35L47,54L65,73" />
-    <path android:fillColor="#FFC6F135" android:pathData="M65.5,54a8.5,8.5 0,1 0,17 0a8.5,8.5 0,1 0,-17 0z" />
+    <group android:translateX="-2" android:translateY="1">
+        <group android:pivotX="54" android:pivotY="54" android:scaleX="0.9" android:scaleY="0.9">
+            <group android:pivotX="54" android:pivotY="54" android:rotation="-14">
+                <path android:fillColor="#FF10162F" android:fillType="evenOdd" android:pathData="M46,42H82a3,3 0,0 1,3 3V54a3,3 0,0 1,-3 3H65.5A19.5,19.5 0,1 1,46 42zM38,61.5a8,8 0,1 0,16 0a8,8 0,1 0,-16 0z" />
+            </group>
+            <path android:strokeColor="#FF10162F" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M44,33L41,25M54,31V22M64,32L68,24" />
+        </group>
+    </group>
 </vector>
