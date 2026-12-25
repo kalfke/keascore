@@ -103,6 +103,33 @@ class PlannerTest {
     }
 
     @Test
+    fun `the end of an event does not change its bell`() {
+        val over = game.copy(status = Status.FINISHED)
+        val s = state(over)
+        assertTrue(s.notifies(over))
+        val (entry, on) = s.bellChange(over)
+        assertEquals(false to true, entry.notify to on)
+        val muted = s.copy(follows = s.follows + entry)
+        assertEquals(false, muted.notifies(over))
+        assertEquals("on again, with no entry", false, muted.bellChange(over).second)
+    }
+
+    @Test
+    fun `the favorites follow the start only`() {
+        val leagues = listOf(League("a", rank = 0), League("b", rank = 1))
+        val s = LocalState(catalog = Catalog(leagues = leagues))
+        val list = listOf(
+            Event("3", "a", start = 30),
+            Event("2b", "b", start = 20, status = Status.LIVE),
+            Event("1", "a", start = 10, status = Status.FINISHED),
+            Event("2a", "a", start = 20),
+        )
+        val ids = { l: List<Event> -> s.byStart(l).map { (league, events) -> league to events.map { it.id } } }
+        assertEquals(listOf("a" to listOf("1", "2a"), "b" to listOf("2b"), "a" to listOf("3")), ids(list))
+        assertEquals("the same place after the end", ids(list), ids(list.map { it.copy(status = Status.FINISHED) }))
+    }
+
+    @Test
     fun `a race session follows its switch, but its own bell decides`() {
         val quali = race.copy(kind = "qualifying")
         val s = state(quali, settings = Settings(qualifying = false))

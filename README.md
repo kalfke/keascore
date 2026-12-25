@@ -88,7 +88,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 The star puts a team, player or competition in the favorites. The bell next to it turns the notifications on or
 off, so that a favorite can be silent. One bell is enough: a match gives notifications if one of its teams or its
 competition has the bell on. In the matches of the favorites, each match also has its own bell, which decides for
-that match only.
+that match only and also shows its setting after the end. These matches follow their start time.
 
 ### Updates of the app
 

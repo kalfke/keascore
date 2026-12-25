@@ -31,7 +31,7 @@ let me, sent, fail, navigate;
 const answers = {
   leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, logo: "https://a.espncdn.com/l.png" }] }),
   me: () => me,
-  sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5), match("today", "finished", now), match("old", "finished", now - 2 * 864e5)] }),
+  sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5), match("today", "finished", now - 1), match("live", "live", now), match("old", "finished", now - 2 * 864e5)] }),
   league: () => ({ events: [], tables: [] }),
   team: () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, events: [] }),
 };
@@ -94,7 +94,8 @@ test("the favorites have no star", async () => {
 test("a match that ended today stays above the results, which are those of yesterday", () => {
   const order = page.main.all().filter((n) => n.tag === "h2" || n.attributes.href?.startsWith("#/event/"))
     .map((n) => n.attributes.href?.slice(8) ?? n.text);
-  assert.ok(order.indexOf("today") < order.indexOf("next"));
+  assert.deepEqual(order.filter((x) => ["today", "live", "next"].includes(x)), ["today", "live", "next"]);
+  assert.ok(!order.includes("Live"));
   assert.deepEqual(order.slice(-2), ["Results", "past"]);
   assert.ok(!order.includes("old"));
 });
@@ -103,14 +104,23 @@ test("a league has its logo", () => {
   assert.ok(page.main.all().some((n) => n.attributes.src?.includes("l.png")));
 });
 
-test("each coming match of the favorites has a bell, and a finished one has none", async () => {
+test("each match of the favorites has its bell, also after its end", async () => {
   const label = "Notifications for Home - Away";
-  assert.equal(page.main.all().filter((n) => n.attributes["aria-label"] === label).length, 1);
-  assert.equal(pressed(label), "true");
-  assert.deepEqual(await click(label), { kind: "event", id: "next", notify: false, on: true });
-  assert.equal(pressed(label), "false");
-  assert.deepEqual(await click(label), { kind: "event", id: "next", notify: true, on: false });
-  assert.equal(pressed(label), "true");
+  const bells = () => page.main.all().filter((n) => n.attributes["aria-label"] === label);
+  const rows = page.main.all().filter((n) => n.attributes.href?.startsWith("#/event/"));
+  assert.equal(bells().length, rows.length);
+  const over = rows.findIndex((n) => n.attributes.href.endsWith("today"));
+  const press = async () => {
+    await bells()[over].listeners.click({ preventDefault() {}, stopPropagation() {} });
+    await settle();
+    return sent.at(-1);
+  };
+  const states = () => bells().map((b) => b.attributes["aria-pressed"]);
+  assert.ok(states().every((x) => x === "true"), "the end changes no bell");
+  assert.deepEqual(await press(), { kind: "event", id: "today", notify: false, on: true });
+  assert.deepEqual(states().map((x, i) => x === (i === over ? "false" : "true")), rows.map(() => true));
+  assert.deepEqual(await press(), { kind: "event", id: "today", notify: true, on: false });
+  assert.ok(states().every((x) => x === "true"));
 });
 
 test("the bell and the star of a team are separate", async () => {

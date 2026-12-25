@@ -1,7 +1,7 @@
 // node tests/ui/view.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SETTINGS, addDays, bellChange, byLeague, notifies, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
+import { SETTINGS, addDays, bellChange, byLeague, byStart, notifies, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
 
 const event = (e) => ({ status: "scheduled", clock: "", kind: "match", field: [], start: Date.parse("2027-01-21T05:00Z"), ...e });
 
@@ -64,6 +64,15 @@ test("a tee time is a clock time, and other texts stay", () => {
 
 test("there is one switch for each type of notification", () => {
   assert.deepEqual(SETTINGS.map((s) => s[0]), ["reminder", "start", "score", "period", "red_card", "leader", "end", "change", "qualifying", "practice"]);
+});
+
+test("the favorites follow the start only: an event that runs or ended keeps its place", () => {
+  const leagues = [{ id: "a", rank: 0 }, { id: "b", rank: 1 }];
+  const e = (id, league, start, status) => ({ id, league, start, status });
+  const list = [e("3", "a", 30, "scheduled"), e("2b", "b", 20, "live"), e("1", "a", 10, "finished"), e("2a", "a", 20, "scheduled")];
+  const ids = (l) => byStart(l, leagues).map(([league, x]) => [league, x.map((y) => y.id)]);
+  assert.deepEqual(ids(list), [["a", ["1", "2a"]], ["b", ["2b"]], ["a", ["3"]]]);
+  assert.deepEqual(ids(list.map((x) => ({ ...x, status: "finished" }))), ids(list));
 });
 
 test("the bell of one event is an exception to the bells of its teams and league", () => {

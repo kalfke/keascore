@@ -65,6 +65,21 @@ export function byLeague(events, leagues, followed) {
   return [...groups].sort(([a], [b]) => followed.has(b) - followed.has(a) || (rank.get(a) ?? 999) - (rank.get(b) ?? 999));
 }
 
+/**
+ * Events by their start only, in blocks of one league. A league can have more than one block, so that
+ * an event keeps its place when it starts or ends.
+ */
+export function byStart(events, leagues) {
+  const rank = new Map(leagues.map((l) => [l.id, l.rank]));
+  const place = (e) => rank.get(e.league) ?? 999;
+  const blocks = [];
+  for (const e of [...events].sort((a, b) => a.start - b.start || place(a) - place(b) || a.league.localeCompare(b.league) || a.id.localeCompare(b.id))) {
+    if (blocks.at(-1)?.[0] !== e.league) blocks.push([e.league, []]);
+    blocks.at(-1)[1].push(e);
+  }
+  return blocks;
+}
+
 export const isFollowed = (e, ids) =>
   ids.has(e.league) || [e.home, e.away].some((s) => s && ids.has(s.id)) || e.field.some((x) => ids.has(x.id));
 

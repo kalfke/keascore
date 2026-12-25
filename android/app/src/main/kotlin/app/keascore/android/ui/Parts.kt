@@ -201,29 +201,20 @@ fun LeagueCard(state: LocalState, league: League, events: List<Event>, model: Ap
 }
 
 /**
- * The matches of one day in the favorites: one card, with a small gap between the leagues. It has no stars,
- * because all here is a favorite. [withBell]: each match that is not over has its bell.
+ * The matches of one day in the favorites, by their start: one card, with a small gap between the leagues. It has
+ * no stars, because all here is a favorite. Each match has its bell, which also shows its setting after the end.
  */
 @Composable
-fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDay: Boolean = false, withBell: Boolean = false) =
+fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDay: Boolean = false) =
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)), Arrangement.spacedBy(2.dp)) {
-        groups(state, events).forEach { (league, list) ->
+        state.byStart(events).forEach { (id, list) ->
             Column(Modifier.fillMaxWidth().background(Kea.colors.card).padding(bottom = 4.dp)) {
-                FavoriteHeader(state, league) { model.open(Screen.LeaguePage(league.id)) }
+                FavoriteHeader(state, state.league(id)) { model.open(Screen.LeaguePage(id)) }
                 list.forEach { e ->
-                    val bell: (@Composable () -> Unit)? = if (!withBell) {
-                        null
-                    } else {
-                        {
-                            // The empty place keeps the scores in one column.
-                            if (e.status == Status.FINISHED) {
-                                Box(Modifier.size(40.dp))
-                            } else {
-                                Bell(e.title, state.notifies(e), Modifier.size(40.dp).border(1.dp, Kea.colors.line, CircleShape)) {
-                                    val (entry, on) = state.bellChange(e)
-                                    model.follow(entry, on)
-                                }
-                            }
+                    val bell = @Composable {
+                        Bell(e.title, state.notifies(e), Modifier.size(40.dp).border(1.dp, Kea.colors.line, CircleShape)) {
+                            val (entry, on) = state.bellChange(e)
+                            model.follow(entry, on)
                         }
                     }
                     EventRow(e, withDay, bell, divider = false) { model.open(Screen.EventPage(e.id)) }

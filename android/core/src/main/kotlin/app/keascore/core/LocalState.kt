@@ -49,6 +49,20 @@ data class LocalState(
         return Follow("event", e.id, e.title, sport = e.sport, notify = notify) to (notify != usualBell(e))
     }
 
+    /**
+     * Events by their start only, in blocks of one league. A league can have more than one block, so that
+     * an event keeps its place when it starts or ends.
+     */
+    fun byStart(list: Collection<Event>): List<Pair<String, List<Event>>> {
+        val rank = catalog.leagues.associate { it.id to it.rank }
+        val blocks = mutableListOf<Pair<String, MutableList<Event>>>()
+        list.sortedWith(compareBy({ it.start }, { rank[it.league] ?: Int.MAX_VALUE }, { it.league }, { it.id })).forEach { e ->
+            if (blocks.lastOrNull()?.first != e.league) blocks += e.league to mutableListOf()
+            blocks.last().second += e
+        }
+        return blocks
+    }
+
     companion object {
         const val MINUTE = 60_000L
         const val HOUR = 60 * MINUTE

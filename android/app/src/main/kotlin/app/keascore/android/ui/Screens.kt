@@ -206,24 +206,17 @@ private fun FavoriteMatches(state: LocalState, model: AppModel) {
     // The last event of the sport can go away while its filter is on.
     val sport = picked.takeIf { p -> sports.any { it.id == p } }.orEmpty()
     val events = all.filter { sport.isEmpty() || it.sport == sport }
-    val live = events.filter { it.status == Status.LIVE }.sortedBy { it.start }
-    // What ended today stays with the matches of today. The next day, it goes down to the results, for one day.
-    val over = events.filter { it.status == Status.FINISHED }.groupBy { it.endDate() }
-    val done = over[today].orEmpty()
-    val past = over[today.minusDays(1)].orEmpty().sortedByDescending { it.start }
+    // What runs or ended today is with the matches of today. The next day, the results go down, for one day.
+    val past = events.filter { it.status == Status.FINISHED && it.endDate() != today }
     val next = events.filter { it.status == Status.SCHEDULED }.sortedBy { it.start }.take(80)
-    val days = (done.map { today to it } + next.map { it.date() to it }).sortedBy { it.second.start }
-        .groupBy({ it.first }, { it.second }).toSortedMap()
+    val now = events.filter { it.status == Status.LIVE || (it.status == Status.FINISHED && it.endDate() == today) }
+    val days = (now.map { today to it } + next.map { it.date() to it }).groupBy({ it.first }, { it.second }).toSortedMap()
     Page {
         if (sports.size > 1) item { SportChips(sports, sport) { picked = it } }
         if (all.isEmpty()) item { Empty("No matches now.") }
-        if (live.isNotEmpty()) {
-            item { Heading("Live") }
-            item { FavoriteCard(state, live, model, withBell = true) }
-        }
         days.forEach { (day, list) ->
             item { Heading(dayHeading(day, today)) }
-            item { FavoriteCard(state, list, model, withBell = true) }
+            item { FavoriteCard(state, list, model) }
         }
         if (past.isNotEmpty()) {
             item { Heading("Results") }

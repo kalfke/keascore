@@ -1,5 +1,5 @@
 import {
-  SETTINGS, addDays, bellChange, byLeague, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, when,
+  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, when,
 } from "./view.js";
 
 const PATHS = {
@@ -133,7 +133,7 @@ function showError(e) {
 
 // ----- Parts -----
 
-/** `withBell`: for a favorite event that is not over. */
+/** `withBell`: in the favorites. The bell also shows its setting after the end. */
 function eventRow(e, withDay, withBell) {
   const w = when(e, withDay);
   const time = h("div", { className: "when" }, h("div", {}, w.top), h("div", { className: w.live ? "live" : "" }, w.low));
@@ -151,7 +151,7 @@ function eventRow(e, withDay, withBell) {
     body = [h("div", { className: "side" }, h("span", {}, t.main)), t.sub && h("div", { className: "lead" }, t.sub), top && h("div", { className: "lead" }, top)];
   }
   return h("a", { className: "row", href: link("event", e.id) }, time, h("div", { className: "grow" }, body),
-    withBell && (e.status === "finished" ? h("span", { className: "star" }) : bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings))));
+    withBell && bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings)));
 }
 
 /** `plain`: without the star and bell, for the favorites. */
@@ -163,8 +163,12 @@ function leagueHead(id, plain) {
     !plain && marks("league", id, l.name));
 }
 
-const groups = (events, withDay, withBell, plain) =>
-  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id, plain), list.map((e) => eventRow(e, withDay, withBell))));
+const groups = (events, withDay) =>
+  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id), list.map((e) => eventRow(e, withDay))));
+
+/** The matches of one day in the favorites. */
+const favorites = (events, withDay) =>
+  byStart(events, state.leagues).map(([id, list]) => h("section", { className: "card" }, leagueHead(id, true), list.map((e) => eventRow(e, withDay, true))));
 
 function tabs(list) {
   $("tabs").replaceChildren(...list.map((t) =>
@@ -227,23 +231,20 @@ async function favoritesPage() {
   if (fav.tab === "matches") {
     const { events } = await api("sync");
     const now = Date.now();
-    const live = events.filter((e) => e.status === "live");
-    const next = events.filter((e) => e.status === "scheduled" && (e.start > now - 864e5)).sort((a, b) => a.start - b.start).slice(0, 80);
-    // What ended today stays with the matches of today. The next day, it goes down to the results, for one day.
+    // What runs or ended today is with the matches of today. The next day, the results go down, for one day.
+    const today = new Date();
     const endedOn = (day) => events.filter((e) => e.status === "finished" && (e.last_day ?? isoDate(startOf(e))) === isoDate(day));
-    const done = endedOn(new Date());
-    const past = endedOn(addDays(new Date(), -1)).sort((a, b) => b.start - a.start);
-    const dayOf = (e) => (e.status === "finished" ? new Date() : startOf(e));
+    const past = endedOn(addDays(today, -1));
+    const next = events.filter((e) => e.status === "scheduled" && e.start > today - 864e5).sort((a, b) => a.start - b.start).slice(0, 80);
     const days = new Map();
-    for (const e of [...done, ...next].sort((a, b) => isoDate(dayOf(a)).localeCompare(isoDate(dayOf(b))) || a.start - b.start)) {
-      const d = dayOf(e).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
-      days.set(d, [...(days.get(d) ?? []), e]);
-    }
+    const add = (day, e) => days.set(isoDate(day), [...(days.get(isoDate(day)) ?? []), e]);
+    for (const e of [...events.filter((x) => x.status === "live"), ...endedOn(today)]) add(today, e);
+    for (const e of next) add(startOf(e), e);
+    const name = (day) => startOf({ tbd: day }).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
     return [
-      live.length > 0 && [h("h2", {}, "Live"), ...groups(live, false, true, true)],
-      [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list, false, true, true)]),
-      past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true, false, true)],
-      !(live.length + days.size + past.length) && empty("No matches now. The server can still be loading its calendars."),
+      [...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, list]) => [h("h2", {}, name(day)), ...favorites(list)]),
+      past.length > 0 && [h("h2", {}, "Results"), ...favorites(past, true)],
+      !(days.size + past.length) && empty("No matches now. The server can still be loading its calendars."),
     ];
   }
   const kind = fav.tab === "teams" ? "team" : "league";
