@@ -751,6 +751,25 @@ async fn a_logo_is_read_once_and_a_missing_one_also() {
 }
 
 #[tokio::test]
+async fn many_requests_for_one_logo_ask_the_source_once() {
+    let n = Arc::new(Mutex::new(0));
+    let count = n.clone();
+    let s = Server::with_sources(move |_| {
+        *count.lock().unwrap() += 1;
+        (200, b"\x89PNG....".to_vec())
+    })
+    .await;
+    let url = "/logo?u=https://a.espncdn.com/i/leaguelogos/soccer/500/23.png";
+    let (a, b, c) = tokio::join!(
+        s.call("GET", url, None),
+        s.call("GET", url, None),
+        s.call("GET", url, None)
+    );
+    assert!([a.0, b.0, c.0].iter().all(|s| *s == StatusCode::OK));
+    assert_eq!(*n.lock().unwrap(), 1);
+}
+
+#[tokio::test]
 async fn the_web_app_is_served_with_safe_headers() {
     let s = Server::new().await;
     for path in [

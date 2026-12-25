@@ -61,7 +61,7 @@ fun shortDay(d: LocalDate): String = d.format(DateTimeFormatter.ofPattern("d MMM
 fun longDay(d: LocalDate): String = d.format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))
 
 /** "Today • Dec 25": the heading of a day in the favorites. */
-fun dayHeading(d: LocalDate, today: LocalDate = LocalDate.now()): String {
+fun dayHeading(d: LocalDate, today: LocalDate): String {
     val name = when (d) {
         today -> "Today"
         today.plusDays(1) -> "Tomorrow"

@@ -1,6 +1,8 @@
 //! The browser client: static files compiled into the binary. Also the logos of the teams:
 //! the server asks for each one once and keeps it, so a browser never asks a source.
 
+use std::path::Path;
+
 use axum::{
     Router,
     extract::{Query, State},
@@ -102,27 +104,13 @@ async fn picture(st: &AppState, url: &str) -> ApiResult<impl IntoResponse + use<
     let dir = st.config.data_dir.join("logos");
     let path = dir.join(name);
     let bytes = match tokio::fs::read(&path).await {
-        // An empty file: the source does not have this picture.
-        Ok(b) if b.is_empty() => return Err(ApiError::NotFound),
         Ok(b) => b,
-        Err(_) => {
-            let b = match st.fetch.get(&url, false).await {
-                Ok(Answer::New(b)) if b.starts_with(b"\x89PNG") => b,
-                Ok(_) => vec![],
-                Err(e) if e.to_string().ends_with("404 Not Found") => vec![],
-                Err(e) => return Err(ApiError::Source(format!("{e:#}"))),
-            };
-            let write = async {
-                tokio::fs::create_dir_all(&dir).await?;
-                tokio::fs::write(&path, &b).await
-            };
-            write.await.map_err(anyhow::Error::from)?;
-            if b.is_empty() {
-                return Err(ApiError::NotFound);
-            }
-            b
-        }
+        Err(_) => download(st, &url, &dir, &path).await?,
     };
+    // An empty file: the source does not have this picture.
+    if bytes.is_empty() {
+        return Err(ApiError::NotFound);
+    }
     Ok((
         [
             (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
@@ -133,6 +121,31 @@ async fn picture(st: &AppState, url: &str) -> ApiResult<impl IntoResponse + use<
         ],
         bytes,
     ))
+}
+
+/// Reads a picture from its source and keeps it. A page asks for the same logo many times at
+/// once: only the first one makes a request.
+async fn download(st: &AppState, url: &str, dir: &Path, path: &Path) -> ApiResult<Vec<u8>> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    if let Ok(b) = tokio::fs::read(path).await {
+        return Ok(b);
+    }
+    let b = match st.fetch.get(url, false).await {
+        Ok(Answer::New(b)) if b.starts_with(b"\x89PNG") => b,
+        Ok(_) => vec![],
+        Err(e) if e.to_string().ends_with("404 Not Found") => vec![],
+        Err(e) => return Err(ApiError::Source(format!("{e:#}"))),
+    };
+    // With a new name first: a file that is half written would look like a missing picture.
+    let part = path.with_extension("part");
+    let write = async {
+        tokio::fs::create_dir_all(dir).await?;
+        tokio::fs::write(&part, &b).await?;
+        tokio::fs::rename(&part, path).await
+    };
+    write.await.map_err(anyhow::Error::from)?;
+    Ok(b)
 }
 
 #[cfg(test)]

@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -106,6 +107,20 @@ private fun LazyListScope.problem(error: String?) {
 private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events: List<Event>, withDay: Boolean = false) =
     items(groups(state, events)) { (league, list) -> LeagueCard(state, league, list, model, withDay) }
 
+/** The date now. It also changes when the app is open at midnight or comes back the next day, with no server. */
+@Composable
+private fun today(): LocalDate {
+    val owner = LocalLifecycleOwner.current
+    return produceState(LocalDate.now(), owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = LocalDate.now()
+                delay(30_000)
+            }
+        }
+    }.value
+}
+
 // ----- Matches -----
 
 @Composable
@@ -114,7 +129,7 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
     var picked by rememberSaveable { mutableStateOf<Long?>(null) }
     var sport by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableIntStateOf(0) }
-    val today = LocalDate.now()
+    val today = today()
     val day = picked?.let(LocalDate::ofEpochDay) ?: today
     val pick = { d: LocalDate -> picked = d.toEpochDay().takeIf { d != today } }
     val (from, to, date) = Planner().day(day)
@@ -176,30 +191,38 @@ fun FavoritesScreen(state: LocalState, model: AppModel) {
 
 @Composable
 private fun FavoriteMatches(state: LocalState, model: AppModel) {
-    val all = state.events.values
+    val today = today()
+    // Older results, and matches that do not take place, are not in this list.
+    val all = state.events.values.filter {
+        when (it.status) {
+            Status.LIVE -> true
+            Status.SCHEDULED -> it.date() >= today.minusDays(1)
+            Status.FINISHED -> it.endDate() == today || it.endDate() == today.minusDays(1)
+            else -> false
+        }
+    }
     val sports = state.catalog.sports.filter { s -> all.any { it.sport == s.id } }
     var picked by rememberSaveable { mutableStateOf("") }
     // The last event of the sport can go away while its filter is on.
     val sport = picked.takeIf { p -> sports.any { it.id == p } }.orEmpty()
     val events = all.filter { sport.isEmpty() || it.sport == sport }
     val live = events.filter { it.status == Status.LIVE }.sortedBy { it.start }
-    val today = LocalDate.now()
     // What ended today stays with the matches of today. The next day, it goes down to the results, for one day.
     val over = events.filter { it.status == Status.FINISHED }.groupBy { it.endDate() }
     val done = over[today].orEmpty()
     val past = over[today.minusDays(1)].orEmpty().sortedByDescending { it.start }
-    val next = events.filter { it.status == Status.SCHEDULED && it.date() >= today.minusDays(1) }.sortedBy { it.start }.take(80)
+    val next = events.filter { it.status == Status.SCHEDULED }.sortedBy { it.start }.take(80)
     val days = (done.map { today to it } + next.map { it.date() to it }).sortedBy { it.second.start }
         .groupBy({ it.first }, { it.second }).toSortedMap()
     Page {
         if (sports.size > 1) item { SportChips(sports, sport) { picked = it } }
-        if (all.isEmpty()) item { Empty("No matches yet.") }
+        if (all.isEmpty()) item { Empty("No matches now.") }
         if (live.isNotEmpty()) {
             item { Heading("Live") }
             item { FavoriteCard(state, live, model, withBell = true) }
         }
         days.forEach { (day, list) ->
-            item { Heading(dayHeading(day)) }
+            item { Heading(dayHeading(day, today)) }
             item { FavoriteCard(state, list, model, withBell = true) }
         }
         if (past.isNotEmpty()) {

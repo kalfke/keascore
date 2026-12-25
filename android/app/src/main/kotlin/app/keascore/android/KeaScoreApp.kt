@@ -1,6 +1,7 @@
 package app.keascore.android
 
 import android.app.Application
+import android.util.Log
 import androidx.core.content.edit
 import app.keascore.core.AppUpdater
 import kotlinx.coroutines.CoroutineScope
@@ -8,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 
 class KeaScoreApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -26,7 +28,13 @@ class KeaScoreApp : Application() {
             skipped = { prefs.getInt("skipped", 0) }, setSkipped = { prefs.edit { putInt("skipped", it) } },
         )
         SyncWorker.start(this)
-        scope.launch { repo.wake() }
+        scope.launch {
+            try {
+                repo.wake()
+            } catch (e: IOException) {
+                Log.w(Repo.TAG, "The local copy was not saved", e) // a full disk must not stop the app
+            }
+        }
     }
 }
 

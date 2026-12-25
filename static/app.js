@@ -243,7 +243,7 @@ async function favoritesPage() {
       live.length > 0 && [h("h2", {}, "Live"), ...groups(live, false, true, true)],
       [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list, false, true, true)]),
       past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true, false, true)],
-      !events.length && empty("No matches yet. The server can still be loading its calendars."),
+      !(live.length + days.size + past.length) && empty("No matches now. The server can still be loading its calendars."),
     ];
   }
   const kind = fav.tab === "teams" ? "team" : "league";

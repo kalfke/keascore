@@ -135,6 +135,15 @@ test("a new favorite competition starts with its bell on", async () => {
   assert.equal(pressed("Notifications for League"), "true");
 });
 
+test("a page with only old results says that there are no matches", async () => {
+  const { sync } = answers;
+  answers.sync = () => ({ events: [match("old", "finished", now - 3 * 864e5)] });
+  await open("");
+  assert.match(page.main.text, /No matches now/);
+  answers.sync = sync;
+  await open("#/leagues");
+});
+
 test("an error of the server is on the page, and the bell stays", async () => {
   fail = true;
   await click("Notifications for League");

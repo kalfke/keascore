@@ -219,6 +219,7 @@ impl Store {
     pub async fn add_teams(&self, teams: Vec<Team>) -> Result<()> {
         let mut inner = self.inner.write().await;
         let mut tx = self.db.begin().await?;
+        let mut changed = Vec::new();
         for mut t in teams {
             if let Some(old) = inner.teams.get(&t.id) {
                 t.league.clone_from(&old.league);
@@ -234,9 +235,11 @@ impl Store {
                 .bind(serde_json::to_string(&t)?)
                 .execute(&mut *tx)
                 .await?;
-            inner.teams.insert(t.id.clone(), t);
+            changed.push((t.id.clone(), t));
         }
+        // The database first: a failed write must come again the next time.
         tx.commit().await?;
+        inner.teams.extend(changed);
         Ok(())
     }
 

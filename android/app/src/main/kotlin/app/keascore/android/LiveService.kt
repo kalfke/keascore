@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /**
  * Stays connected to the server while a followed game runs. One request waits up to 50 s on
@@ -60,8 +61,12 @@ class LiveService : Service() {
                 throw e
             } catch (e: Exception) {
                 Log.i(Repo.TAG, "No live scores: $e")
-                repo.announceWithoutServer()
-                repo.wake()
+                try {
+                    repo.announceWithoutServer()
+                    repo.wake()
+                } catch (full: IOException) {
+                    Log.w(Repo.TAG, "The local copy was not saved", full)
+                }
                 delay(pause)
                 pause = minOf(2 * pause, 5 * LocalState.MINUTE) // out of the home network, for example
             }
