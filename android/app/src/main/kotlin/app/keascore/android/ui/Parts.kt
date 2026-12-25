@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -151,13 +152,32 @@ fun StarButton(state: LocalState, f: Follow, model: AppModel, modifier: Modifier
 
 @Composable
 fun Bell(name: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    IconButton(onClick, modifier.semantics { stateDescription = if (on) "On" else "Off" }) {
-        val text = "Notifications for $name"
-        if (on) {
-            Icon(Icons.Default.Notifications, text, tint = Kea.colors.accent)
-        } else {
-            Icon(painterResource(R.drawable.ic_bell_off), text, tint = Kea.colors.dim)
-        }
+    IconButton(onClick, modifier.semantics { stateDescription = if (on) "On" else "Off" }) { BellIcon(name, on) }
+}
+
+/**
+ * A button that takes only its own size. An [IconButton] is always 48 dp wide, also in a smaller place, and then it
+ * covers its neighbors. The touch area here is also larger than a small button, but a neighbor comes first.
+ */
+@Composable
+fun SmallButton(onClick: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) =
+    Box(modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick), Alignment.Center) { content() }
+
+/** The bell of a match, in a circle. */
+@Composable
+private fun RoundBell(name: String, on: Boolean, onClick: () -> Unit) = SmallButton(
+    onClick,
+    Modifier.padding(start = 12.dp).size(36.dp).border(1.dp, Kea.colors.line, CircleShape)
+        .semantics { stateDescription = if (on) "On" else "Off" },
+) { BellIcon(name, on, Modifier.size(20.dp)) }
+
+@Composable
+private fun BellIcon(name: String, on: Boolean, modifier: Modifier = Modifier) {
+    val text = "Notifications for $name"
+    if (on) {
+        Icon(Icons.Default.Notifications, text, modifier, tint = Kea.colors.accent)
+    } else {
+        Icon(painterResource(R.drawable.ic_bell_off), text, modifier, tint = Kea.colors.dim)
     }
 }
 
@@ -215,7 +235,7 @@ fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDa
                 FavoriteHeader(state, state.league(id)) { model.open(Screen.LeaguePage(id)) }
                 list.forEach { e ->
                     val bell = @Composable {
-                        Bell(e.title, state.notifies(e), Modifier.size(40.dp).border(1.dp, Kea.colors.line, CircleShape)) {
+                        RoundBell(e.title, state.notifies(e)) {
                             val (entry, on) = state.bellChange(e)
                             model.follow(entry, on)
                         }
@@ -230,7 +250,7 @@ fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDa
 @Composable
 private fun FavoriteHeader(state: LocalState, league: League, onClick: () -> Unit) =
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(58.dp), Alignment.Center) { LeagueLogo(league, 24.dp) }
+        Box(Modifier.width(WHEN), Alignment.Center) { LeagueLogo(league, 24.dp) }
         Column(Modifier.padding(start = 17.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val sport = state.sportName(league.sport)
@@ -244,6 +264,9 @@ private fun FavoriteHeader(state: LocalState, league: League, onClick: () -> Uni
         }
     }
 
+/** The width of the time or the clock. A long clock, for example "12:34 - 3rd", can use 2 lines. */
+private val WHEN = 64.dp
+
 @Composable
 fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null, divider: Boolean = true, onClick: () -> Unit) {
     val (top, low) = whenLines(e, withDay)
@@ -251,14 +274,15 @@ fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null,
         Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.width(58.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.width(WHEN), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(top, color = Kea.colors.dim, fontSize = 11.sp, maxLines = 1)
             if (low.isNotEmpty()) {
                 Text(
                     low,
                     color = if (e.isLiveNow) Kea.colors.live else Kea.colors.dim,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     fontWeight = if (e.isLiveNow) FontWeight.SemiBold else null,
                 )

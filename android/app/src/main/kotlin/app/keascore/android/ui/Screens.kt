@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -158,7 +157,7 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
         item {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ pick(day.minusDays(7)) }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "One week back", tint = Kea.colors.dim) }
+                    SmallButton({ pick(day.minusDays(7)) }, Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "One week back", tint = Kea.colors.dim) }
                     for (d in (-3L..3L).map(day::plusDays)) {
                         val color = if (d == day) Kea.colors.accent else Kea.colors.text
                         Column(
@@ -171,7 +170,7 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
                             Text("${d.dayOfMonth}", color = color, fontWeight = FontWeight.Bold)
                         }
                     }
-                    IconButton({ pick(day.plusDays(7)) }, Modifier.width(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "One week on", tint = Kea.colors.dim) }
+                    SmallButton({ pick(day.plusDays(7)) }, Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "One week on", tint = Kea.colors.dim) }
                 }
             }
         }
