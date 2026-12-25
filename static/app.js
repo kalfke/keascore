@@ -54,16 +54,21 @@ function icon(name) {
   return s;
 }
 
-function logo(url, name, size) {
+/** `other`: what to show without a picture; usually the first letter. */
+function logo(url, name, size, other) {
   const none = () => h("span", { className: "ph", width: size }, (name || "?").charAt(0));
-  const place = none();
-  place.style.width = place.style.height = `${size}px`;
-  place.style.fontSize = `${size / 2.2}px`;
+  const place = other ?? none();
+  if (!other) {
+    place.style.width = place.style.height = `${size}px`;
+    place.style.fontSize = `${size / 2.2}px`;
+  }
   if (!url) return place;
   const img = h("img", { className: "logo", src: `/logo?u=${encodeURIComponent(url)}${dark.matches ? "&dark=1" : ""}`, alt: "", width: size, height: size, loading: "lazy" });
   img.onerror = () => img.replaceWith(place);
   return img;
 }
+
+const leagueLogo = (l, size, other) => logo(l.logo, l.name, size, other);
 
 async function api(path, body) {
   const options = body && { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
@@ -104,12 +109,12 @@ function bell(name, on, change) {
   }, icon(on ? "bell" : "belloff"));
 }
 
+const followBell = (f) => bell(f.name, f.notify, () => ({ ...f, on: true, notify: !f.notify }));
+
 /** The star, and for a favorite also the bell: a favorite without the bell gives no notifications. */
 function marks(kind, id, name) {
   const f = state.follows.find((x) => x.id === id);
-  return h("span", { className: "marks" },
-    f && bell(name, f.notify, () => ({ ...f, on: true, notify: !f.notify })),
-    star(kind, id, name));
+  return h("span", { className: "marks" }, f && followBell({ ...f, name }), star(kind, id, name));
 }
 
 /** Runs an action, and shows its error on the page. */
@@ -146,19 +151,20 @@ function eventRow(e, withDay, withBell) {
     body = [h("div", { className: "side" }, h("span", {}, t.main)), t.sub && h("div", { className: "lead" }, t.sub), top && h("div", { className: "lead" }, top)];
   }
   return h("a", { className: "row", href: link("event", e.id) }, time, h("div", { className: "grow" }, body),
-    withBell && bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings)));
+    withBell && (e.status === "finished" ? h("span", { className: "star" }) : bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings))));
 }
 
-function leagueHead(id, name) {
+/** `plain`: without the star and bell, for the favorites. */
+function leagueHead(id, plain) {
   const l = league(id);
   return h("div", { className: "league" },
-    h("span", { className: "badge" }, icon(l.sport)),
-    h("a", { href: link("league", id) }, l.country && h("small", {}, l.country), h("b", {}, name ?? l.name)),
-    marks("league", id, l.name));
+    leagueLogo(l, 28, h("span", { className: "badge" }, icon(l.sport))),
+    h("a", { href: link("league", id) }, l.country && h("small", {}, l.country), h("b", {}, l.name)),
+    !plain && marks("league", id, l.name));
 }
 
-const groups = (events, withDay, withBell) =>
-  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id), list.map((e) => eventRow(e, withDay, withBell))));
+const groups = (events, withDay, withBell, plain) =>
+  byLeague(events, state.leagues, ids()).map(([id, list]) => h("section", { className: "card" }, leagueHead(id, plain), list.map((e) => eventRow(e, withDay, withBell))));
 
 function tabs(list) {
   $("tabs").replaceChildren(...list.map((t) =>
@@ -223,16 +229,20 @@ async function favoritesPage() {
     const now = Date.now();
     const live = events.filter((e) => e.status === "live");
     const next = events.filter((e) => e.status === "scheduled" && (e.start > now - 864e5)).sort((a, b) => a.start - b.start).slice(0, 80);
-    const past = events.filter((e) => e.status === "finished").sort((a, b) => b.start - a.start).slice(0, 30);
+    // What ended today stays with the matches of today. The next day, it goes down to the results, for one day.
+    const endedOn = (day) => events.filter((e) => e.status === "finished" && (e.last_day ?? isoDate(startOf(e))) === isoDate(day));
+    const done = endedOn(new Date());
+    const past = endedOn(addDays(new Date(), -1)).sort((a, b) => b.start - a.start);
+    const dayOf = (e) => (e.status === "finished" ? new Date() : startOf(e));
     const days = new Map();
-    for (const e of next) {
-      const d = startOf(e).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+    for (const e of [...done, ...next].sort((a, b) => isoDate(dayOf(a)).localeCompare(isoDate(dayOf(b))) || a.start - b.start)) {
+      const d = dayOf(e).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
       days.set(d, [...(days.get(d) ?? []), e]);
     }
     return [
-      live.length > 0 && [h("h2", {}, "Live"), ...groups(live, false, true)],
-      [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list, false, true)]),
-      past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true)],
+      live.length > 0 && [h("h2", {}, "Live"), ...groups(live, false, true, true)],
+      [...days].map(([d, list]) => [h("h2", {}, d), ...groups(list, false, true, true)]),
+      past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true, false, true)],
       !events.length && empty("No matches yet. The server can still be loading its calendars."),
     ];
   }
@@ -245,7 +255,7 @@ async function favoritesPage() {
     chips([{ name: "All sports", on: fav.sport === "all", go: pick("all") }, ...used.map((s) => ({ name: s.name, icon: s.id, on: fav.sport === s.id, go: pick(s.id) }))]),
     h("div", { className: "grid" },
       all.filter((f) => fav.sport === "all" || f.sport === fav.sport).map((f) =>
-        h("a", { className: "tile", href: link(kind, f.id) }, icon(f.sport), kind === "team" ? logo(f.logo, f.name, 48) : h("span", { className: "ph pad" }, icon("cup")), h("span", {}, f.name), marks(kind, f.id, f.name))),
+        h("a", { className: "tile", href: link(kind, f.id) }, icon(f.sport), kind === "team" ? logo(f.logo, f.name, 48) : leagueLogo(league(f.id), 48, h("span", { className: "ph pad" }, icon(f.sport))), h("span", {}, f.name), h("span", { className: "marks" }, followBell(f)))),
       h("a", { className: "tile add", href: kind === "team" ? "#/search" : "#/leagues" }, h("span", {}, icon("plus")), "Add")),
   ];
 }
@@ -412,14 +422,15 @@ async function sourcesPage() {
 
 // ----- Router -----
 
-const NAV = [["", "Matches", "list"], ["favorites", "Favorites", "star"], ["leagues", "Competitions", "cup"], ["settings", "Settings", "bell"]];
-const pages = { "": matchesPage, favorites: favoritesPage, leagues: leaguesPage, event: eventPage, league: leaguePage, team: teamPage, search: searchPage, settings: settingsPage, sources: sourcesPage };
+const NAV = [["", "Favorites", "star"], ["matches", "Matches", "list"], ["leagues", "Competitions", "cup"], ["settings", "Settings", "bell"]];
+const pages = { "": favoritesPage, matches: matchesPage, leagues: leaguesPage, event: eventPage, league: leaguePage, team: teamPage, search: searchPage, settings: settingsPage, sources: sourcesPage };
 let turn = 0;
 let shown = "";
 
 async function show() {
   const mine = ++turn;
-  const [page = "", arg = ""] = location.hash.replace(/^#\/?/, "").split("/");
+  // Old links to #/favorites open the start page.
+  const [page = "", arg = ""] = location.hash.replace(/^#\/?(favorites$)?/, "").split("/");
   const id = decodeURIComponent(arg);
   $("nav").replaceChildren(...NAV.map(([key, name, i]) => h("a", { href: `#/${key}`, "aria-current": (key === page || (key === "settings" && page === "sources")) && "page" }, icon(i), name)));
   try {
@@ -428,7 +439,7 @@ async function show() {
       Object.assign(state, all);
       setMe(me);
     }
-    const content = await (pages[page] ?? matchesPage)(id);
+    const content = await (pages[page] ?? favoritesPage)(id);
     if (mine !== turn) return; // a newer page is on its way
     main.replaceChildren(...content.flat(Infinity).filter(Boolean));
   } catch (e) {
@@ -454,7 +465,7 @@ $("search").addEventListener("submit", (ev) => {
 addEventListener("hashchange", show);
 const refresh = () => {
   const page = location.hash.replace(/^#\/?/, "").split("/")[0];
-  if (!document.hidden && ["", "favorites", "event"].includes(page)) show();
+  if (!document.hidden && ["", "favorites", "matches", "event"].includes(page)) show();
 };
 setInterval(refresh, 30_000);
 document.addEventListener("visibilitychange", refresh);

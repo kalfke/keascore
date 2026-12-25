@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -65,6 +66,7 @@ import app.keascore.core.LocalState
 import app.keascore.core.Planner
 import app.keascore.core.Settings
 import app.keascore.core.Side
+import app.keascore.core.Sport
 import app.keascore.core.Status
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -101,8 +103,8 @@ private fun LazyListScope.problem(error: String?) {
     if (error != null) item { Text(error, Modifier.fillMaxWidth().padding(6.dp), color = Kea.colors.live, fontSize = 13.sp) }
 }
 
-private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events: List<Event>, withDay: Boolean = false, withBell: Boolean = false) =
-    items(groups(state, events)) { (league, list) -> LeagueCard(state, league, list, model, withDay, withBell) }
+private fun LazyListScope.leagueCards(state: LocalState, model: AppModel, events: List<Event>, withDay: Boolean = false) =
+    items(groups(state, events)) { (league, list) -> LeagueCard(state, league, list, model, withDay) }
 
 // ----- Matches -----
 
@@ -174,23 +176,43 @@ fun FavoritesScreen(state: LocalState, model: AppModel) {
 
 @Composable
 private fun FavoriteMatches(state: LocalState, model: AppModel) {
-    val events = state.events.values
+    val all = state.events.values
+    val sports = state.catalog.sports.filter { s -> all.any { it.sport == s.id } }
+    var picked by rememberSaveable { mutableStateOf("") }
+    // The last event of the sport can go away while its filter is on.
+    val sport = picked.takeIf { p -> sports.any { it.id == p } }.orEmpty()
+    val events = all.filter { sport.isEmpty() || it.sport == sport }
     val live = events.filter { it.status == Status.LIVE }.sortedBy { it.start }
-    val next = events.filter { it.status == Status.SCHEDULED && it.date() >= LocalDate.now().minusDays(1) }
-        .sortedBy { it.start }.take(80).groupBy { it.date() }.toSortedMap()
-    val past = events.filter { it.status == Status.FINISHED }.sortedByDescending { it.start }.take(30)
+    val today = LocalDate.now()
+    // What ended today stays with the matches of today. The next day, it goes down to the results, for one day.
+    val over = events.filter { it.status == Status.FINISHED }.groupBy { it.endDate() }
+    val done = over[today].orEmpty()
+    val past = over[today.minusDays(1)].orEmpty().sortedByDescending { it.start }
+    val next = events.filter { it.status == Status.SCHEDULED && it.date() >= today.minusDays(1) }.sortedBy { it.start }.take(80)
+    val days = (done.map { today to it } + next.map { it.date() to it }).sortedBy { it.second.start }
+        .groupBy({ it.first }, { it.second }).toSortedMap()
     Page {
-        if (events.isEmpty()) item { Empty("No matches yet.") }
-        if (live.isNotEmpty()) item { Heading("Live") }
-        leagueCards(state, model, live, withBell = true)
-        next.forEach { (day, list) ->
-            item { Heading(longDay(day)) }
-            leagueCards(state, model, list, withBell = true)
+        if (sports.size > 1) item { SportChips(sports, sport) { picked = it } }
+        if (all.isEmpty()) item { Empty("No matches yet.") }
+        if (live.isNotEmpty()) {
+            item { Heading("Live") }
+            item { FavoriteCard(state, live, model, withBell = true) }
         }
-        if (past.isNotEmpty()) item { Heading("Results") }
-        leagueCards(state, model, past, withDay = true)
+        days.forEach { (day, list) ->
+            item { Heading(dayHeading(day)) }
+            item { FavoriteCard(state, list, model, withBell = true) }
+        }
+        if (past.isNotEmpty()) {
+            item { Heading("Results") }
+            item { FavoriteCard(state, past, model, withDay = true) }
+        }
     }
 }
+
+/** [picked]: the id of a sport, or empty for all. */
+@Composable
+private fun SportChips(sports: List<Sport>, picked: String, pick: (String) -> Unit) =
+    Chips(listOf("All sports" to picked.isEmpty()) + sports.map { it.name to (picked == it.id) }, listOf(null) + sports.map { sportIcon(it.id) }) { pick(if (it == 0) "" else sports[it - 1].id) }
 
 @Composable
 private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
@@ -200,7 +222,7 @@ private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
     val shown = all.filter { sport.isEmpty() || it.sport == sport }
     Column(Modifier.padding(horizontal = 10.dp)) {
         Box(Modifier.padding(vertical = 10.dp)) {
-            Chips(listOf("All sports" to sport.isEmpty()) + sports.map { it.name to (sport == it.id) }) { sport = if (it == 0) "" else sports[it - 1].id }
+            SportChips(sports, sport) { sport = it }
         }
         LazyVerticalGrid(
             GridCells.Adaptive(160.dp), contentPadding = PaddingValues(bottom = 130.dp),
@@ -211,10 +233,14 @@ private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
                     Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(14.dp)).background(Kea.colors.card)
                         .clickable { model.open(if (kind == "team") Screen.TeamPage(f.id) else Screen.LeaguePage(f.id)) },
                 ) {
-                    Text(state.sportName(f.sport), Modifier.padding(12.dp), color = Kea.colors.dim, fontSize = 11.sp)
-                    FollowButtons(state, f, model, Modifier.align(Alignment.TopEnd))
+                    Row(Modifier.padding(12.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                        Icon(sportIcon(f.sport), null, Modifier.size(14.dp), tint = Kea.colors.dim)
+                        Text(state.sportName(f.sport), color = Kea.colors.dim, fontSize = 11.sp)
+                    }
+                    // No star: all here is a favorite. The page of the team or competition has the star.
+                    Bell(f.name, f.notify, Modifier.align(Alignment.TopEnd)) { model.follow(f.copy(notify = !f.notify), true) }
                     Column(Modifier.align(Alignment.BottomCenter).padding(12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
-                        Logo(f.logo, f.name, 44.dp)
+                        if (kind == "team") Logo(f.logo, f.name, 44.dp) else LeagueLogo(state.league(f.id), 44.dp)
                         Text(f.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }

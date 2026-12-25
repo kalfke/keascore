@@ -80,7 +80,10 @@ async fn logo(
     Query(q): Query<LogoQuery>,
 ) -> ApiResult<impl IntoResponse> {
     // ESPN has light versions of dark logos in another folder.
-    if q.dark == Some(1) && q.u.starts_with("https://a.espncdn.com/i/teamlogos/") {
+    let has_dark = ["teamlogos", "leaguelogos"]
+        .iter()
+        .any(|d| q.u.starts_with(&format!("https://a.espncdn.com/i/{d}/")));
+    if q.dark == Some(1) && has_dark {
         let dark = q.u.replace("/500/", "/500-dark/");
         if dark != q.u
             && !q.u.contains("/countries/")
@@ -143,5 +146,15 @@ mod tests {
         assert!(small("https://a.espncdn.com.example.org/x.png").is_none());
         assert!(small("https://a.espncdn.com/x.png&img=http://127.0.0.1").is_none());
         assert!(small("http://127.0.0.1/x.png").is_none());
+    }
+
+    #[test]
+    fn the_logos_of_the_leagues_are_on_a_known_host() {
+        let logos: Vec<_> = crate::catalog::leagues()
+            .map(|l| l.info().logo)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(logos.len() > 40);
+        assert!(logos.iter().all(|l| small(l).is_some()));
     }
 }

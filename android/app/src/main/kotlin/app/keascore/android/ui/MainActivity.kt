@@ -94,7 +94,7 @@ sealed interface Screen {
 class AppModel(app: Application) : AndroidViewModel(app) {
     val repo = app.repo
     val updates = (app as KeaScoreApp).updates
-    val stack = mutableStateListOf<Screen>(Screen.Matches)
+    val stack = mutableStateListOf<Screen>(Screen.Favorites)
     val message = MutableStateFlow<String?>(null)
 
     fun open(s: Screen) {
@@ -104,7 +104,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun back() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex) else open(Screen.Matches)
+        if (stack.size > 1) stack.removeAt(stack.lastIndex) else open(Screen.Favorites)
     }
 
     fun follow(f: Follow, on: Boolean) = run { repo.follow(f, on) }
@@ -187,7 +187,7 @@ private fun App(model: AppModel) {
         model.message.value = null
     }
     val screen = model.stack.last()
-    BackHandler(screen != Screen.Matches) { model.back() }
+    BackHandler(screen != Screen.Favorites) { model.back() }
 
     Box(Modifier.fillMaxSize().background(Kea.colors.page)) {
         Column(Modifier.fillMaxSize()) {
@@ -213,8 +213,8 @@ private fun App(model: AppModel) {
 @Composable
 private fun BottomBar(model: AppModel) {
     val tabs = listOf(
-        Triple(Screen.Matches, "Matches", Icons.AutoMirrored.Filled.List),
         Triple(Screen.Favorites, "Favorites", Icons.Default.Star),
+        Triple(Screen.Matches, "Matches", Icons.AutoMirrored.Filled.List),
         Triple(Screen.Competitions, "Leagues", Icons.Default.DateRange),
         Triple(Screen.Notifications, "Alerts", Icons.Default.Notifications),
     )

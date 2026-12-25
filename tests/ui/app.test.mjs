@@ -27,12 +27,13 @@ const match = (id, status, start) => ({
   id, status, start, league: "l", sport: "soccer", kind: "match", clock: "", tbd: null, name: "", group: "", venue: "", field: [],
   home: side("h", "Home"), away: side("a", "Away"),
 });
-let me, sent, fail;
+let me, sent, fail, navigate;
 const answers = {
-  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1 }] }),
+  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, logo: "https://a.espncdn.com/l.png" }] }),
   me: () => me,
-  sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5)] }),
+  sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5), match("today", "finished", now), match("old", "finished", now - 2 * 864e5)] }),
   league: () => ({ events: [], tables: [] }),
+  team: () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, events: [] }),
 };
 
 Object.assign(globalThis, {
@@ -41,7 +42,7 @@ Object.assign(globalThis, {
     hidden: false, getElementById: (id) => page[id] ?? page.main.all().find((n) => n.attributes.id === id) ?? null,
     createElement: (t) => new Node(t), createElementNS: (_, t) => new Node(t), addEventListener() {},
   },
-  location: { hash: "#/favorites" }, matchMedia: () => ({ matches: false }), addEventListener() {}, scrollTo() {},
+  location: { hash: "" }, matchMedia: () => ({ matches: false }), addEventListener(k, f) { if (k === "hashchange") navigate = f; }, scrollTo() {},
   setInterval() {},
   fetch: async (url, options) => {
     const path = url.replace("/api/v1/", "").split("?")[0];
@@ -71,7 +72,36 @@ const click = async (label) => {
   return sent.at(-1);
 };
 const pressed = (label) => page.main.find(label)?.attributes["aria-pressed"];
+const open = async (hash) => { location.hash = hash; navigate(); await settle(); };
+const stars = () => page.main.all().filter((n) => /^(Unf|F)ollow /.test(n.attributes["aria-label"] ?? ""));
 const tab = async (n) => { page.tabs.children[n].listeners.click(); await settle(); };
+
+test("the app starts with the favorites, and they are first in the navigation", () => {
+  const [first, second] = page.nav.children;
+  assert.deepEqual([first.text.trim(), second.text.trim()], ["Favorites", "Matches"]);
+  assert.equal(first.attributes["aria-current"], "page");
+  assert.equal(second.attributes["aria-current"], undefined);
+  assert.match(page.main.text, /Home/);
+});
+
+test("the favorites have no star", async () => {
+  assert.equal(stars().length, 0, "matches");
+  await tab(1);
+  assert.equal(stars().length, 0, "teams");
+  await tab(0);
+});
+
+test("a match that ended today stays above the results, which are those of yesterday", () => {
+  const order = page.main.all().filter((n) => n.tag === "h2" || n.attributes.href?.startsWith("#/event/"))
+    .map((n) => n.attributes.href?.slice(8) ?? n.text);
+  assert.ok(order.indexOf("today") < order.indexOf("next"));
+  assert.deepEqual(order.slice(-2), ["Results", "past"]);
+  assert.ok(!order.includes("old"));
+});
+
+test("a league has its logo", () => {
+  assert.ok(page.main.all().some((n) => n.attributes.src?.includes("l.png")));
+});
 
 test("each coming match of the favorites has a bell, and a finished one has none", async () => {
   const label = "Notifications for Home - Away";
@@ -89,19 +119,18 @@ test("the bell and the star of a team are separate", async () => {
   const off = await click(bell);
   assert.deepEqual([off.id, off.on, off.notify], ["h", true, false]);
   assert.equal(pressed(bell), "false");
-  assert.equal(pressed("Unfollow Home"), "true", "still a favorite");
+  assert.ok(page.main.find(bell), "still a favorite");
   await tab(0);
   assert.equal(pressed("Notifications for Home - Away"), "false", "its matches are silent too");
-  await tab(1);
+  await open("#/team/h");
+  assert.equal(pressed("Unfollow Home"), "true");
   assert.equal((await click("Unfollow Home")).on, false);
   assert.equal(page.main.find(bell), undefined, "no bell without the star");
 });
 
 test("a new favorite competition starts with its bell on", async () => {
-  location.hash = "#/leagues";
-  await tab(0);
+  await open("#/leagues");
   assert.equal(page.main.find("Notifications for League"), undefined);
-  location.hash = "#/leagues";
   await click("Follow League");
   assert.equal(pressed("Notifications for League"), "true");
 });

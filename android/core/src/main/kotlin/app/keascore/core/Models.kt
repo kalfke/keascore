@@ -169,6 +169,7 @@ data class League(
     val sport: String = "",
     val name: String = "",
     val country: String = "",
+    val logo: String = "",
     val rank: Int = 0,
     val source: String = "",
 )

@@ -368,6 +368,68 @@ pub fn sportsdb_team(id: &str) -> String {
     }
 }
 
+/// The address of the logo of a league, or an empty text. The clients then show the icon of the sport.
+fn logo(id: &str) -> String {
+    let soccer = match id.strip_prefix("soccer/").unwrap_or_default() {
+        "uefa.champions" => 2,
+        "uefa.europa" => 2310,
+        "uefa.europa.conf" => 20296,
+        "eng.1" => 23,
+        "esp.1" => 15,
+        "ger.1" => 10,
+        "ita.1" => 12,
+        "fra.1" => 9,
+        "usa.1" => 19,
+        "sco.1" => 45,
+        "eng.2" => 24,
+        "eng.3" => 25,
+        "eng.4" => 26,
+        "eng.fa" => 40,
+        "eng.league_cup" => 41,
+        "eng.trophy" => 42,
+        "esp.copa_del_rey" => 80,
+        "esp.super_cup" => 431,
+        "ger.dfb_pokal" => 2061,
+        "ita.coppa_italia" => 2192,
+        "mex.1" => 22,
+        "usa.open" => 69,
+        "concacaf.leagues.cup" => 2410,
+        "concacaf.champions" => 2298,
+        "usa.nwsl" => 2323,
+        "fifa.world" => 4,
+        "uefa.euro" => 74,
+        "uefa.nations" => 2395,
+        "uefa.euroq" => 56,
+        "concacaf.nations.league" => 2406,
+        "concacaf.gold" => 59,
+        "fifa.friendly" => 53,
+        _ => 0,
+    };
+    let path = match id {
+        _ if soccer > 0 => &format!("i/leaguelogos/soccer/500/{soccer}.png"),
+        "golf/pga" => "i/teamlogos/leagues/500/pgatour.png",
+        "golf/eur" => "i/espn/teamlogos/500/european_tour.png",
+        "golf/liv" => "i/teamlogos/leagues/500/livgolf.png",
+        "golf/lpga" => "i/teamlogos/leagues/500/lpga.png",
+        "golf/champions-tour" => "i/espn/teamlogos/500/pga_champions_tour.png",
+        "racing/f1" => "i/teamlogos/leagues/500/f1.png",
+        "racing/irl" => "i/espn/teamlogos/500/indycar_series.png",
+        "football/nfl" => "i/teamlogos/leagues/500/nfl.png",
+        "football/college-football" => "redesign/assets/img/icons/NCAASports_Football.png",
+        "basketball/nba" => "i/teamlogos/leagues/500/nba.png",
+        "basketball/mens-college-basketball" => {
+            "redesign/assets/img/icons/NCAASports_MensBasketball.png"
+        }
+        "basketball/wnba" => "i/teamlogos/leagues/500/wnba.png",
+        "baseball/mlb" => "i/teamlogos/leagues/500/mlb.png",
+        "hockey/nhl" => "i/teamlogos/leagues/500/nhl.png",
+        "mma/ufc" => "i/teamlogos/leagues/500/ufc.png",
+        "australian-football/afl" => "i/teamlogos/leagues/500/afl.png",
+        _ => return String::new(),
+    };
+    format!("https://a.espncdn.com/{path}")
+}
+
 /// What the clients get.
 #[derive(Serialize)]
 pub struct LeagueInfo {
@@ -375,6 +437,7 @@ pub struct LeagueInfo {
     pub sport: &'static str,
     pub name: &'static str,
     pub country: &'static str,
+    pub logo: String,
     pub rank: u16,
     pub source: &'static str,
     pub standings: bool,
@@ -387,6 +450,7 @@ impl League {
             sport: self.sport,
             name: self.name,
             country: self.country,
+            logo: logo(self.id),
             rank: self.rank,
             source: match self.source {
                 Source::Espn => "ESPN",

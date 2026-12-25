@@ -9,8 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import app.keascore.android.repo
 import app.keascore.core.Api
+import app.keascore.core.League
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
@@ -56,18 +59,30 @@ private object Logos {
     }
 }
 
+/** [other]: what to show without a picture; usually the first letter. */
 @Composable
-fun Logo(url: String, name: String, size: Dp) {
+fun Logo(url: String, name: String, size: Dp, other: (@Composable () -> Unit)? = null) {
     val context = LocalContext.current
     val address = if (url.isEmpty()) null else context.repo.api?.logoUrl(url, Kea.colors.dark)
-    val bitmap = produceState(address?.let(Logos::ready), address) {
-        if (address != null && value == null) value = Logos.load(context, address)
-    }.value
+    // A list can use this place again for another team. produceState alone would then keep the old logo.
+    val bitmap = key(address) {
+        produceState(address?.let(Logos::ready)) {
+            if (address != null && value == null) value = Logos.load(context, address)
+        }.value
+    }
     if (bitmap != null) {
         Image(bitmap.asImageBitmap(), contentDescription = null, Modifier.size(size))
+    } else if (other != null) {
+        other()
     } else {
         Box(Modifier.size(size).background(Kea.colors.card2, CircleShape), Alignment.Center) {
             Text(name.take(1), color = Kea.colors.dim, fontSize = (size.value / 2.2f).sp, fontWeight = FontWeight.SemiBold, lineHeight = 1.sp)
         }
     }
+}
+
+/** The logo of a league, or the icon of its sport. */
+@Composable
+fun LeagueLogo(league: League, size: Dp) = Logo(league.logo, league.name, size) {
+    Icon(sportIcon(league.sport), null, Modifier.size(size), tint = Kea.colors.dim)
 }

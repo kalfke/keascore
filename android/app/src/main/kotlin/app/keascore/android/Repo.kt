@@ -27,6 +27,7 @@ import java.io.IOException
 class Repo(private val context: Context) {
     private val file = AtomicFile(File(context.filesDir, "state.json"))
     private val lock = Mutex()
+    private var catalogRead = false
     private val _state = MutableStateFlow(load())
     val state: StateFlow<LocalState> = _state.asStateFlow()
 
@@ -66,9 +67,9 @@ class Repo(private val context: Context) {
         val before = _state.value
         val api = api ?: return
         val answer = api.sync(before.seq, before.rev, waitSeconds)
-        // The leagues change only with a new server.
+        // The leagues change only with a new server or app: one time after each start is enough.
         val catalog = try {
-            if (answer.full) api.catalog() else null
+            if (answer.full || !catalogRead) api.catalog() else null
         } catch (_: IOException) {
             null // the old one is good
         } catch (_: ApiException) {
@@ -79,7 +80,8 @@ class Repo(private val context: Context) {
             // Another sync was faster, or the user changed the server.
             if (old.server != before.server || old.seq != before.seq || old.rev != before.rev) return@withLock
             // Every 50 s during a game: the file has all of it already.
-            if (!answer.full && answer.seq == old.seq) {
+            if (catalog != null) catalogRead = true
+            if (!answer.full && answer.seq == old.seq && (catalog == null || catalog == old.catalog)) {
                 _state.value = old.copy(lastSync = System.currentTimeMillis())
                 return@withLock
             }
