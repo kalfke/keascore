@@ -70,13 +70,21 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("cannot listen on {}", config.bind))?;
+    serve(listener, config, shutdown_signal()).await
+}
+
+async fn serve(
+    listener: tokio::net::TcpListener,
+    config: Config,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let state = AppState::new(config).await?;
     let worker = tokio::spawn(state.sched.clone().run());
     tracing::info!("listening on http://{}", listener.local_addr()?);
     // A phone can wait 50 s for news; the shutdown does not wait for it.
     tokio::select! {
         served = axum::serve(listener, router(state)) => served?,
-        () = shutdown_signal() => tracing::info!("shutting down"),
+        () = stop => tracing::info!("shutting down"),
     }
     worker.abort();
     Ok(())

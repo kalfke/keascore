@@ -49,6 +49,15 @@ pub fn standings_url(league: &str) -> String {
     format!("https://site.api.espn.com/apis/v2/sports/{league}/standings")
 }
 
+/// The best players of the season. The other address of the American sports sends 13 MB.
+pub fn leaders_url(league: &League) -> String {
+    if league.sport == "soccer" {
+        return format!("{BASE}/{}/statistics", league.id);
+    }
+    let base = BASE.replace("/v2/", "/v3/");
+    format!("{base}/{}/leaders?limit=10", league.id)
+}
+
 /// ESPN's day starts at midnight in New York.
 pub fn day(ms: i64) -> Date {
     static NEW_YORK: LazyLock<TimeZone> =

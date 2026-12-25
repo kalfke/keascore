@@ -58,6 +58,20 @@ class ApiTest {
     }
 
     @Test
+    fun `the page of a competition`() = runBlocking {
+        answer("""{"leaders":[{"name":"Goals","rows":[{"id":"soccer:382","name":"Haaland","team":"Manchester City","logo":"","value":"15"}]}]}""")
+        assertEquals("15", api.leaders("soccer/eng.1").leaders[0].rows[0].value)
+        assertEquals("/scores/api/v1/leaders?id=soccer%2Feng.1", server.takeRequest().path)
+        answer("""{"events":[{"id":"espn:1","source":"SportScore"}],"tables":[],"source":"NHL"}""")
+        val page = api.league("hockey/nhl")
+        assertEquals("SportScore" to "NHL", page.events[0].source to page.source)
+        assertTrue(listOf("SportScore", "NHL").all { it in CREDITS })
+        val names = { l: League -> l.tabs.map { it.title } }
+        assertEquals(listOf("Matches", "Results"), names(League("golf/liv")))
+        assertEquals(listOf("Matches", "Results", "Standings", "Statistics"), names(League("soccer/eng.1", standings = true, stats = true)))
+    }
+
+    @Test
     fun `days, events, teams and searches`() = runBlocking {
         answer("""{"events":[{"id":"espn:1"}],"live":{"soccer":2}}""")
         assertEquals(2, api.day(1, 2, "2026-12-25").live["soccer"])

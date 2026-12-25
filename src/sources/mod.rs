@@ -1,6 +1,7 @@
 //! One module for each source: where to ask, and how to read the answer. No module sends a
 //! request itself; see `fetch.rs`.
 
+pub mod backup;
 pub mod calendar;
 pub mod details;
 pub mod espn;

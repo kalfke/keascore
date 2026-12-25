@@ -374,6 +374,61 @@ mod tests {
     }
 
     #[test]
+    fn a_match_that_does_not_take_place_is_a_change() {
+        let old = game(Status::Scheduled, "", "");
+        let title = |s| kinds(&old, game(s, "", ""))[0].1.clone();
+        assert_eq!(title(Status::Postponed), "Postponed: Chelsea - Arsenal");
+        assert_eq!(title(Status::Cancelled), "Cancelled: Chelsea - Arsenal");
+    }
+
+    #[test]
+    fn cards_and_special_goals() {
+        let incident = |kind: &str, home| Incident {
+            clock: "60'".into(),
+            kind: kind.into(),
+            home,
+            player: "A".into(),
+        };
+        let live = game(Status::Live, "0", "0");
+        let mut red = live.clone();
+        red.incidents = vec![incident("red", false)];
+        let m = kinds(&live, red.clone());
+        assert_eq!((m.len(), m[0].1.as_str()), (1, "Red card: Arsenal"));
+        assert!(m[0].2.ends_with("A 60'"));
+        let mut own = game(Status::Live, "1", "0");
+        own.incidents = vec![incident("red", false), incident("own_goal", true)];
+        let m = kinds(&red, own);
+        assert_eq!(m.len(), 1, "the card is not announced again");
+        assert!(m[0].2.ends_with("A 60' (own goal)"));
+    }
+
+    #[test]
+    fn a_football_score_says_the_points() {
+        let nfl = |h: &str| Event {
+            sport: "football".into(),
+            ..game(Status::Live, h, "3")
+        };
+        assert_eq!(kinds(&nfl("7"), nfl("14"))[0].1, "Chelsea +7");
+    }
+
+    #[test]
+    fn a_source_with_only_the_day_does_not_remove_the_time() {
+        let old = Event {
+            start: crate::sources::time("2027-01-21T20:00Z").unwrap(),
+            has_live: false,
+            ..game(Status::Scheduled, "", "")
+        };
+        let day = |d: &str| Event {
+            start: 0,
+            tbd: Some(d.into()),
+            ..old.clone()
+        };
+        let same = merge(&old, day("2027-01-21"));
+        assert_eq!((same.start, same.tbd), (old.start, None));
+        assert!(merge(&old, day("2027-02-21")).tbd.is_some(), "a new day");
+    }
+
+    #[test]
     fn a_new_time_is_a_change() {
         let old = Event {
             start: 9_000_000,
@@ -429,5 +484,9 @@ mod tests {
             "End of round 1: The Sentry"
         );
         assert_eq!(kinds(&pause, golf(2, false, &[]))[0].1, "Round 2 started");
+        assert_eq!(
+            kinds(&pause, golf(1, false, &[]))[0].1,
+            "Play started again, round 1"
+        );
     }
 }

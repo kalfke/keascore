@@ -31,15 +31,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.keascore.android.R
+import app.keascore.core.CREDITS
 import app.keascore.core.Event
 import app.keascore.core.Follow
 import app.keascore.core.League
@@ -113,11 +116,11 @@ fun Line() = HorizontalDivider(color = Kea.colors.line)
 
 @Composable
 fun Heading(text: String) =
-    Text(text, Modifier.padding(start = 6.dp, top = 10.dp), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Kea.colors.text)
+    Text(text, Modifier.padding(start = 6.dp, top = 6.dp), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Kea.colors.text)
 
 @Composable
 fun Empty(text: String) = Card {
-    Text(text, Modifier.fillMaxWidth().padding(28.dp), color = Kea.colors.dim, textAlign = TextAlign.Center)
+    Text(text, Modifier.fillMaxWidth().padding(20.dp), color = Kea.colors.dim, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -127,12 +130,12 @@ fun Chips(list: List<Pair<String, Boolean>>, icons: List<ImageVector?> = emptyLi
             val color = if (on) Kea.colors.chipOnText else Kea.colors.text
             Row(
                 Modifier.clip(CircleShape).background(if (on) Kea.colors.chipOn else Kea.colors.chip)
-                    .clickable { onClick(i) }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    .clickable { onClick(i) }.padding(horizontal = 13.dp, vertical = 8.dp),
                 Arrangement.spacedBy(6.dp),
                 Alignment.CenterVertically,
             ) {
-                icons.getOrNull(i)?.let { Icon(it, null, Modifier.size(18.dp), tint = color) }
-                Text(name, color = color, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                icons.getOrNull(i)?.let { Icon(it, null, Modifier.size(16.dp), tint = color) }
+                Text(name, color = color, fontWeight = FontWeight.Medium, fontSize = 13.sp)
             }
         }
     }
@@ -170,13 +173,13 @@ fun FollowButtons(state: LocalState, f: Follow, model: AppModel) = Row {
 @Composable
 fun LeagueHeader(state: LocalState, league: League, model: AppModel, link: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().clickable(link) { model.open(Screen.LeaguePage(league.id)) }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth().clickable(link) { model.open(Screen.LeaguePage(league.id)) }.padding(start = 12.dp, end = 2.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        LeagueLogo(league, 28.dp)
+        LeagueLogo(league, 24.dp)
         Column(Modifier.weight(1f)) {
-            Text(league.country.ifEmpty { state.sportName(league.sport) }, color = Kea.colors.dim, fontSize = 12.sp)
+            Text(league.country.ifEmpty { state.sportName(league.sport) }, color = Kea.colors.dim, fontSize = 11.sp)
             Text(league.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold)
         }
         FollowButtons(state, Follow("league", league.id, league.name, sport = league.sport), model)
@@ -226,18 +229,18 @@ fun FavoriteCard(state: LocalState, events: List<Event>, model: AppModel, withDa
 /** The logo, "Soccer ▸ Premier League", and the country below. The columns are those of [EventRow]. */
 @Composable
 private fun FavoriteHeader(state: LocalState, league: League, onClick: () -> Unit) =
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(72.dp), Alignment.Center) { LeagueLogo(league, 30.dp) }
-        Column(Modifier.padding(start = 21.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(58.dp), Alignment.Center) { LeagueLogo(league, 24.dp) }
+        Column(Modifier.padding(start = 17.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val sport = state.sportName(league.sport)
                 if (sport.isNotEmpty()) {
-                    Text(sport, color = Kea.colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text("▸", color = Kea.colors.dim, fontSize = 14.sp)
+                    Text(sport, color = Kea.colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text("▸", color = Kea.colors.dim, fontSize = 13.sp)
                 }
-                Text(league.name, color = Kea.colors.dim, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(league.name, color = Kea.colors.dim, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (league.country.isNotEmpty()) Text(league.country, color = Kea.colors.dim, fontSize = 13.sp)
+            if (league.country.isNotEmpty()) Text(league.country, color = Kea.colors.dim, fontSize = 11.sp)
         }
     }
 
@@ -245,23 +248,23 @@ private fun FavoriteHeader(state: LocalState, league: League, onClick: () -> Uni
 fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null, divider: Boolean = true, onClick: () -> Unit) {
     val (top, low) = whenLines(e, withDay)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 58.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(top, color = Kea.colors.dim, fontSize = 12.sp, maxLines = 1)
+        Column(Modifier.width(58.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(top, color = Kea.colors.dim, fontSize = 11.sp, maxLines = 1)
             if (low.isNotEmpty()) {
                 Text(
                     low,
                     color = if (e.isLiveNow) Kea.colors.live else Kea.colors.dim,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     fontWeight = if (e.isLiveNow) FontWeight.SemiBold else null,
                 )
             }
         }
-        Box(Modifier.padding(horizontal = 10.dp).width(1.dp).height(36.dp).background(if (divider) Kea.colors.line else Color.Transparent))
+        Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(32.dp).background(if (divider) Kea.colors.line else Color.Transparent))
         Column(Modifier.weight(1f)) {
             val (home, away) = e.home to e.away
             if (home != null && away != null) {
@@ -271,7 +274,7 @@ fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null,
                 Text(e.name, color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sub = if (e.group.isNotEmpty() && e.group != e.name) e.group else e.venue
                 listOf(sub, leaders(e)).filter { it.isNotEmpty() }.forEach {
-                    Text(it, color = Kea.colors.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(it, color = Kea.colors.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -282,7 +285,7 @@ fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null,
 @Composable
 private fun SideRow(e: Event, s: Side, other: Side) = Row(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
     val lost = e.status == Status.FINISHED && other.winner
-    Logo(s.logo, s.name, 20.dp)
+    Logo(s.logo, s.name, 18.dp)
     Text(s.name, Modifier.weight(1f), color = if (lost) Kea.colors.dim else Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (e.sport == "tennis") s.periods.forEach { Text(it, color = Kea.colors.dim, fontSize = 12.sp) }
     Text(
@@ -303,11 +306,26 @@ fun Cell(text: String, width: Int, bold: Boolean = false, color: Color = Kea.col
     text,
     Modifier.width(width.dp),
     color = color,
-    fontSize = 14.sp,
+    fontSize = 13.sp,
     textAlign = TextAlign.End,
     maxLines = 1,
     fontWeight = if (bold) FontWeight.SemiBold else null,
 )
+
+/** The backup sources of what the page shows. SportScore allows its use only with a visible link. */
+@Composable
+fun Credit(sources: List<String>) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)) {
+    val links = LocalUriHandler.current
+    sources.mapNotNull(CREDITS::get).forEach { (text, address) ->
+        Text(
+            text,
+            Modifier.clickable { links.openUri(address) }.padding(6.dp),
+            color = Kea.colors.dim,
+            fontSize = 12.sp,
+            textDecoration = TextDecoration.Underline,
+        )
+    }
+}
 
 @Composable
 fun Dot(color: Color) = Box(Modifier.size(6.dp).background(color, CircleShape))

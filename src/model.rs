@@ -57,6 +57,8 @@ pub struct Event {
     pub has_live: bool,
     /// An id that a source needs for its live data.
     pub live_key: String,
+    /// The backup that gave the score, while the first source did not answer. See `sources/backup.rs`.
+    pub source: String,
     /// When the event last changed; see `Store`.
     pub seq: i64,
 }

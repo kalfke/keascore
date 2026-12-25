@@ -25,7 +25,7 @@ use crate::{
     db,
     fetch::Fetcher,
     model::{Event, Follow, Status},
-    sources::{calendar, espn, motogp, sportsdb, sportsdb::Call},
+    sources::{backup, calendar, espn, motogp, sportsdb, sportsdb::Call},
     store::{Store, status_by_clock},
 };
 
@@ -35,6 +35,8 @@ pub struct Scheduler {
     pub config: Arc<Config>,
     /// When a client last looked at the live events of a league.
     viewed: Mutex<HashMap<String, Instant>>,
+    /// A score that went down after a change of the source: it must come two times. See `steady`.
+    doubts: Mutex<HashMap<String, [Option<u32>; 2]>>,
 }
 
 /// One live request, and the events that it is for.
@@ -55,6 +57,7 @@ impl Scheduler {
             fetch,
             config,
             viewed: Mutex::default(),
+            doubts: Mutex::default(),
         }
     }
 
@@ -114,7 +117,8 @@ impl Scheduler {
     // ----- Scores -----
 
     pub(crate) async fn live(&self, now: i64) -> Result<()> {
-        let mut jobs: HashMap<Live, i64> = HashMap::new();
+        // For each request: how often, and the events that need it
+        let mut jobs: HashMap<Live, (i64, Vec<String>)> = HashMap::new();
         {
             let inner = self.store.read().await;
             let viewed = self.viewed.lock().unwrap();
@@ -147,17 +151,19 @@ impl Scheduler {
                     _ if !followed || e.sport == "tennis" => 3 * base,
                     _ => base,
                 };
-                let old = jobs.entry(job).or_insert(every);
-                *old = every.min(*old);
+                let old = jobs.entry(job).or_insert((every, vec![]));
+                old.0 = every.min(old.0);
+                old.1.push(e.id.clone());
             }
         }
-        for (job, mut every) in jobs {
+        for (job, (mut every, events)) in jobs {
             let host = match job {
                 Live::Golf(..) => "site.web.api.espn.com",
                 Live::MotoGp => "api.motogp.pulselive.com",
                 _ => "site.api.espn.com",
             };
-            if self.fetch.is_busy(host) {
+            // While it has a pause, only the backups are asked.
+            if self.fetch.is_busy(host) && self.fetch.is_ready(host) {
                 every *= 3;
             }
             let key = format!("live:{job:?}");
@@ -166,9 +172,84 @@ impl Scheduler {
             }
             if let Err(e) = self.run_live(&job).await {
                 tracing::warn!("{job:?}: {e:#}");
+                self.backup(&events, now).await?;
             }
         }
         Ok(())
+    }
+
+    /// The first source did not answer: asks the others, until each match has news.
+    async fn backup(&self, ids: &[String], now: i64) -> Result<()> {
+        // One request covers a day of one league. For some sources, the day is that of New York.
+        let mut groups: HashMap<(String, Date, Date), Vec<Arc<Event>>> = HashMap::new();
+        {
+            let inner = self.store.read().await;
+            for e in ids.iter().filter_map(|id| inner.events.get(id)) {
+                if e.home.is_some() && matches!(e.status, Status::Scheduled | Status::Live) {
+                    let key = (e.league.clone(), clock::date(e.start), espn::day(e.start));
+                    groups.entry(key).or_default().push(e.clone());
+                }
+            }
+        }
+        for ((id, ..), mut open) in groups {
+            let Some(l) = catalog::league(&id) else {
+                continue;
+            };
+            for b in backup::scores(&l, open[0].start, &self.config.sportsdb_key) {
+                if open.is_empty() {
+                    break;
+                }
+                // Only results, and few requests a day
+                if b.name == "TheSportsDB" {
+                    open.retain(|e| now > e.start + 100 * MINUTE);
+                    let key = format!("backup:{}", l.id);
+                    if open.is_empty() || !self.due(&key, 15 * MINUTE, now).await? {
+                        continue;
+                    }
+                }
+                let theirs = match self.fetch.all(&b.urls).await {
+                    Ok(answers) => (b.read)(&l, &answers),
+                    Err(e) => {
+                        tracing::warn!("backup {}: {e:#}", b.name);
+                        continue;
+                    }
+                };
+                let mut news = Vec::new();
+                // A calendar can have changed them during the request.
+                let inner = self.store.read().await;
+                open.retain(|old| {
+                    let old = inner.events.get(&old.id).unwrap_or(old);
+                    let found = backup::find_match(old, &theirs);
+                    let new = found.and_then(|t| backup::update(old, &t, b.name, now));
+                    let Some(new) = new else { return true };
+                    if self.steady(old, &new) {
+                        news.push(new);
+                    }
+                    false
+                });
+                drop(inner);
+                self.save(news).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// False if the score goes down for the first time. A source can be some minutes late, and then
+    /// each change of the source would take a goal back and give it again.
+    fn steady(&self, old: &Event, new: &Event) -> bool {
+        let mut doubts = self.doubts.lock().unwrap();
+        let of_backup = !(old.source.is_empty() && new.source.is_empty());
+        if !(of_backup && old.status == Status::Live && backup::is_lower(old, new)) {
+            doubts.remove(&old.id);
+            return true;
+        }
+        let score = [&new.home, &new.away].map(|s| backup::points(s.as_ref()));
+        if doubts.get(&old.id) == Some(&score) {
+            doubts.remove(&old.id);
+            return true;
+        }
+        doubts.insert(old.id.clone(), score);
+        false
     }
 
     async fn run_live(&self, job: &Live) -> Result<()> {
@@ -208,8 +289,14 @@ impl Scheduler {
                 out.extend(inner.events.values().filter_map(|e| motogp::live(e, &root)));
             }
         }
-        self.save(out).await?;
-        Ok(())
+        {
+            let inner = self.store.read().await;
+            out.retain(|e| {
+                let old = inner.events.get(&e.id);
+                old.is_none_or(|old| self.steady(old, e))
+            });
+        }
+        self.save(out).await
     }
 
     // ----- Calendars -----
@@ -352,16 +439,18 @@ impl Scheduler {
                     years.push(today.year() + 1);
                 }
                 for y in years {
-                    if let Some(root) = self.fetch.json_if_new(&motogp::events_url(y)).await? {
-                        self.save_calendar(motogp::events(&root)).await?;
+                    let url = motogp::events_url(y);
+                    if let Some(root) = self.fetch.json_if_new(&url).await? {
+                        self.save_file(&url, motogp::events(&root)).await?;
                     }
                 }
             }
             Source::Calendar(folder) => {
                 for y in calendar_years(today) {
-                    match self.fetch.json_if_new(&calendar::url(folder, y)).await {
+                    let url = calendar::url(folder, y);
+                    match self.fetch.json_if_new(&url).await {
                         Ok(Some(root)) => {
-                            self.save_calendar(calendar::events(l, folder, y, &root))
+                            self.save_file(&url, calendar::events(l, folder, y, &root))
                                 .await?;
                         }
                         Ok(None) => {}
@@ -456,6 +545,15 @@ impl Scheduler {
         };
         self.store.upsert(gone, now).await?;
         Ok(())
+    }
+
+    /// For a file that is sent again only after a change.
+    async fn save_file(&self, url: &str, events: Vec<Event>) -> Result<()> {
+        let saved = self.save_calendar(events).await;
+        if saved.is_err() {
+            self.fetch.forget(url).await?;
+        }
+        saved
     }
 
     /// A calendar can have old data for an event that runs: the live scores are better.
@@ -644,6 +742,10 @@ fn is_followed(l: &League, follows: &[Follow]) -> bool {
 fn is_hot(e: &Event, now: i64) -> bool {
     match e.status {
         _ if !e.has_live && !e.league.starts_with("motogp/") => false,
+        // A backup said so. The first source must confirm it, when it answers again.
+        Status::Finished | Status::Postponed | Status::Cancelled if !e.source.is_empty() => {
+            now < e.start + 12 * HOUR
+        }
         Status::Finished | Status::Postponed | Status::Cancelled | Status::Removed => false,
         _ if e.is_golf() => {
             let last_day = e.end.unwrap_or(e.start);
@@ -747,6 +849,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_was_not_saved_is_asked_for_again_in_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scheduler(dir.path()).await;
+        let url = "https://raw.githubusercontent.com/x.json";
+        let key = format!("etag:{url}");
+        let race = || vec![soccer("cal:1", "cal/f2", clock::now() + DAY)];
+        db::set(&s.store.db, &key, &"tag").await.unwrap();
+        s.save_file(url, race()).await.unwrap();
+        let tag = async || db::get::<String>(&s.store.db, &key).await.unwrap();
+        assert!(tag().await.is_some());
+        sqlx::query("DROP TABLE events")
+            .execute(&s.store.db)
+            .await
+            .unwrap();
+        let mut changed = race();
+        changed[0].venue = "new".into();
+        assert!(s.save_file(url, changed).await.is_err());
+        assert!(tag().await.is_none());
+    }
+
+    #[tokio::test]
     async fn a_failed_calendar_comes_again_in_an_hour() {
         let dir = tempfile::tempdir().unwrap();
         let s = scheduler(dir.path()).await;
@@ -800,6 +923,49 @@ mod tests {
         assert!(is_hot(&e, t + 6 * HOUR));
         e.status = Status::Finished;
         assert!(!is_hot(&e, t + MINUTE));
+    }
+
+    #[test]
+    fn golf_is_read_often_only_while_somebody_plays() {
+        let t = 1_798_288_200_000;
+        let mut e = Event {
+            sport: "golf".into(),
+            league: "golf/pga".into(),
+            end: Some(t + 3 * DAY),
+            status: Status::Live,
+            ..soccer("espn:9", "golf/pga", t)
+        };
+        assert!(
+            is_hot(&e, t - 29 * HOUR),
+            "the tee times come the day before"
+        );
+        assert!(is_hot(&e, t + 4 * DAY), "a playoff");
+        assert!(!is_hot(&e, t + 5 * DAY));
+        assert!(in_play(&e, t));
+        e.paused = true;
+        assert!(!in_play(&e, t), "between two rounds");
+        e.session_start = Some(t + HOUR);
+        assert!(!in_play(&e, t));
+        assert!(in_play(&e, t + 55 * MINUTE));
+        let job = live_job(&catalog::league("golf/pga").unwrap(), &e);
+        assert_eq!(job, Some(Live::Golf("golf/pga", "9".into())));
+    }
+
+    #[tokio::test]
+    async fn a_match_that_is_no_longer_in_its_month_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scheduler(dir.path()).await;
+        let l = catalog::league("soccer/eng.1").unwrap();
+        let start = clock::now() + DAY;
+        let month = espn::day(start).strftime("%Y%m").to_string();
+        let (a, b) = (soccer("espn:1", l.id, start), soccer("espn:2", l.id, start));
+        s.save(vec![a.clone(), b]).await.unwrap();
+        let status = async |id| s.store.event(id).await.unwrap().status;
+        s.remove_missing(&l, &month, &[]).await.unwrap();
+        assert_eq!(status("espn:2").await, Status::Scheduled, "an empty answer");
+        s.remove_missing(&l, &month, &[a]).await.unwrap();
+        assert_eq!(status("espn:1").await, Status::Scheduled);
+        assert_eq!(status("espn:2").await, Status::Removed);
     }
 
     #[test]

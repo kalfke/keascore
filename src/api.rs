@@ -10,12 +10,15 @@ use serde_json::{Value, json};
 
 use crate::{
     AppState, audit,
-    catalog::{self, Source},
+    catalog::{self, League},
     clock::{self, DAY, MINUTE},
     db,
     error::{ApiError, ApiResult},
     model::{Event, Follow, Settings, Status, Team},
-    sources::{details as espn_details, espn},
+    sources::{
+        backup::{self, Backup, Known},
+        details as espn_details, espn,
+    },
 };
 
 pub fn routes() -> Router<AppState> {
@@ -25,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/details", get(details))
         .route("/leagues", get(leagues))
         .route("/league", get(league))
+        .route("/leaders", get(leaders))
         .route("/team", get(team))
         .route("/search", get(search))
         .route("/me", get(me))
@@ -136,13 +140,18 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
             let root = fetch.json(&espn::summary_url(&league, &id)).await?;
             Ok(espn_details::details(&root))
         };
-        found = Some(cached(&st, &key, ttl, read).await?);
+        found = Some(cached(&st, &key, |_| ttl, read).await?);
     }
     Ok(Json(json!({ "details": found })))
 }
 
-/// Runs `read` at most once in `ttl`. An older answer is better than no answer.
-async fn cached<T, F, Fut>(st: &AppState, key: &str, ttl: i64, read: F) -> ApiResult<T>
+/// Runs `read` only when the last answer is older than its `ttl`. An older answer is better than no answer.
+async fn cached<T, F, Fut>(
+    st: &AppState,
+    key: &str,
+    ttl: impl Fn(&T) -> i64,
+    read: F,
+) -> ApiResult<T>
 where
     T: Serialize + DeserializeOwned,
     F: FnOnce() -> Fut,
@@ -157,7 +166,7 @@ where
     let now = clock::now();
     let kept: Option<Kept<T>> = db::get(&st.store.db, &key).await?;
     match kept {
-        Some(k) if now - k.at < ttl => Ok(k.value),
+        Some(k) if now - k.at < ttl(&k.value) => Ok(k.value),
         old => match read().await {
             Ok(value) => {
                 let kept = Kept { at: now, value };
@@ -182,24 +191,146 @@ async fn leagues() -> Json<Value> {
 
 async fn league(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
     let l = catalog::league(&q.id).ok_or(ApiError::NotFound)?;
-    let mut tables = vec![];
-    if l.info().standings && l.source == Source::Espn {
-        let read = || async {
-            let root = st.fetch.json(&espn::standings_url(l.id)).await?;
-            Ok(espn_details::standings(&l, &root))
+    let mut tables = Sourced::default();
+    if l.info().standings {
+        let main = Main {
+            url: espn::standings_url(l.id),
+            read: espn_details::standings,
+            link: backup::link_tables,
         };
-        tables = match cached(&st, &format!("table:{}", l.id), 6 * 60 * MINUTE, read).await {
+        let others = backup::tables(&l, clock::today());
+        let key = format!("table2:{}", l.id);
+        tables = match sourced(&st, &l, &key, 6 * 60 * MINUTE, main, others).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("table of {}: {e}", l.id);
-                vec![]
+                Sourced::default()
             }
         };
     }
     let events = select(&st, |e| e.league == l.id).await;
     Ok(Json(
-        json!({ "league": l.info(), "events": events, "tables": tables }),
+        json!({ "league": l.info(), "events": events, "tables": tables.list, "source": tables.source }),
     ))
+}
+
+/// The best players of the season. Only for its own tab: the answer of the source is large.
+async fn leaders(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    let l = catalog::league(&q.id).ok_or(ApiError::NotFound)?;
+    let mut found = Sourced::default();
+    if l.info().stats {
+        let main = Main {
+            url: espn::leaders_url(&l),
+            read: espn_details::leaders,
+            link: backup::link_leaders,
+        };
+        let others = backup::leaders(&l, clock::today());
+        let key = format!("leaders:{}", l.id);
+        found = sourced(&st, &l, &key, 12 * 60 * MINUTE, main, others).await?;
+    }
+    Ok(Json(
+        json!({ "leaders": found.list, "source": found.source }),
+    ))
+}
+
+/// A list, and the backup that gave it, or "".
+#[derive(Serialize, Deserialize)]
+struct Sourced<T> {
+    source: String,
+    list: Vec<T>,
+}
+
+impl<T> Default for Sourced<T> {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            list: vec![],
+        }
+    }
+}
+
+/// The first source, and how to put its ids on the answer of a backup.
+struct Main<T> {
+    url: String,
+    read: fn(&League, &Value) -> Vec<T>,
+    link: fn(&[Known], Vec<T>) -> Option<Vec<T>>,
+}
+
+/// The first source, or else the first backup with a good answer. An empty list is kept only if
+/// no source has more.
+async fn sourced<T: Serialize + DeserializeOwned>(
+    st: &AppState,
+    l: &League,
+    key: &str,
+    ttl: i64,
+    main: Main<T>,
+    others: Vec<Backup<T>>,
+) -> ApiResult<Sourced<T>> {
+    let read = || async {
+        let first = st.fetch.json(&main.url).await;
+        let first = first.map(|root| (main.read)(l, &root));
+        if let Ok(list) = &first
+            && !list.is_empty()
+        {
+            return Ok(Sourced {
+                source: String::new(),
+                list: first?,
+            });
+        }
+        let known = known_teams(st, l).await;
+        for b in others {
+            let list = match st.fetch.all(&b.urls).await {
+                Ok(answers) => (b.read)(l, &answers),
+                Err(e) => {
+                    tracing::warn!("backup {} for {}: {e:#}", b.name, l.id);
+                    continue;
+                }
+            };
+            if let Some(list) = (main.link)(&known, list) {
+                return Ok(Sourced {
+                    source: b.name.into(),
+                    list,
+                });
+            }
+        }
+        Ok(Sourced {
+            source: String::new(),
+            list: first?,
+        })
+    };
+    // The first source has more, so it gets a new chance soon.
+    let ttl = |s: &Sourced<T>| match s.source.is_empty() && !s.list.is_empty() {
+        true => ttl,
+        false => 20 * MINUTE,
+    };
+    cached(st, key, ttl, read).await
+}
+
+/// The teams or drivers of a league, from its events and from the list of teams.
+async fn known_teams(st: &AppState, l: &League) -> Vec<Known> {
+    let inner = st.store.read().await;
+    let mut out: std::collections::BTreeMap<String, Known> = Default::default();
+    let mut add = |id: &str, name: &str, logo: &str| {
+        if !id.is_empty() && !name.is_empty() {
+            out.entry(id.to_owned()).or_insert_with(|| Known {
+                id: id.into(),
+                name: name.into(),
+                logo: logo.into(),
+            });
+        }
+    };
+    for t in inner.teams.values().filter(|t| t.league == l.id) {
+        add(&t.id, &t.name, &t.logo);
+    }
+    for e in inner.events.values().filter(|e| e.league == l.id) {
+        for s in [&e.home, &e.away].into_iter().flatten() {
+            add(&s.id, &s.name, &s.logo);
+        }
+        for x in &e.field {
+            add(&x.id, &x.name, &x.flag);
+        }
+    }
+    out.into_values().collect()
 }
 
 async fn team(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {

@@ -87,11 +87,12 @@ async fn logo(
         .any(|d| q.u.starts_with(&format!("https://a.espncdn.com/i/{d}/")));
     if q.dark == Some(1) && has_dark {
         let dark = q.u.replace("/500/", "/500-dark/");
-        if dark != q.u
-            && !q.u.contains("/countries/")
-            && let Ok(found) = picture(&st, &dark).await
-        {
-            return Ok(found);
+        if dark != q.u && !q.u.contains("/countries/") {
+            match picture(&st, &dark).await {
+                Err(ApiError::NotFound) => {}
+                // Not the light one after a short error: the phone would keep it for a long time.
+                found => return found,
+            }
         }
     }
     picture(&st, &q.u).await

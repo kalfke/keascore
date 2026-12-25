@@ -83,6 +83,8 @@ data class Event(
     val field: List<Entry> = emptyList(),
     val incidents: List<Incident> = emptyList(),
     @SerialName("has_live") val hasLive: Boolean = false,
+    /** The backup that gave the score, or empty; see [CREDITS]. */
+    val source: String = "",
     val seq: Long = 0,
 ) {
     val isGolf get() = sport == "golf"
@@ -183,6 +185,45 @@ data class League(
     val logo: String = "",
     val rank: Int = 0,
     val source: String = "",
+    val standings: Boolean = false,
+    val stats: Boolean = false,
+) {
+    /** The tabs of the page of this competition. */
+    val tabs get() = LeagueTab.entries.filter {
+        when (it) {
+            LeagueTab.STANDINGS -> standings
+            LeagueTab.STATS -> stats
+            else -> true
+        }
+    }
+}
+
+enum class LeagueTab(val title: String) {
+    MATCHES("Matches"),
+    RESULTS("Results"),
+    STANDINGS("Standings"),
+    STATS("Statistics"),
+}
+
+/** The best players of the season in one subject, for example goals. */
+@Serializable
+data class Leaders(val name: String = "", val rows: List<Leader> = emptyList())
+
+/** [id]: the page to open, which is the team or the golf player. */
+@Serializable
+data class Leader(val id: String = "", val name: String = "", val team: String = "", val logo: String = "", val value: String = "")
+
+@Serializable
+data class LeadersAnswer(val leaders: List<Leaders> = emptyList(), val source: String = "")
+
+/** The text and the link that each backup source of the server gets where its data shows. */
+val CREDITS = mapOf(
+    "SportScore" to ("Powered by SportScore" to "https://sportscore.com/"),
+    "NHL" to ("Data: NHL" to "https://www.nhl.com/"),
+    "MLB" to ("Data: MLB" to "https://www.mlb.com/"),
+    "Jolpica" to ("Data: Jolpica F1 (CC BY-NC-SA 4.0)" to "https://github.com/jolpica/jolpica-f1"),
+    "OpenLigaDB" to ("Data: OpenLigaDB" to "https://www.openligadb.de/"),
+    "TheSportsDB" to ("Data: TheSportsDB" to "https://www.thesportsdb.com/"),
 )
 
 @Serializable
@@ -239,7 +280,7 @@ data class TableRow(
 data class Table(val name: String = "", val columns: List<String> = emptyList(), val rows: List<TableRow> = emptyList())
 
 @Serializable
-data class LeagueAnswer(val events: List<Event> = emptyList(), val tables: List<Table> = emptyList())
+data class LeagueAnswer(val events: List<Event> = emptyList(), val tables: List<Table> = emptyList(), val source: String = "")
 
 @Serializable
 data class Team(

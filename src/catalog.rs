@@ -441,6 +441,8 @@ pub struct LeagueInfo {
     pub rank: u16,
     pub source: &'static str,
     pub standings: bool,
+    /// The best players of the season
+    pub stats: bool,
 }
 
 impl League {
@@ -460,6 +462,12 @@ impl League {
             },
             standings: self.source == Source::Espn
                 && !matches!(self.sport, "golf" | "tennis" | "mma"),
+            stats: self.source == Source::Espn
+                && (self.id == "golf/pga"
+                    || matches!(
+                        self.sport,
+                        "soccer" | "football" | "basketball" | "baseball" | "hockey"
+                    )),
         }
     }
 

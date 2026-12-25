@@ -48,6 +48,8 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) : AppRelea
 
     suspend fun league(id: String): LeagueAnswer = get("league", "id" to id)
 
+    suspend fun leaders(id: String): LeadersAnswer = get("leaders", "id" to id)
+
     suspend fun team(id: String): TeamAnswer = get("team", "id" to id)
 
     suspend fun search(q: String): SearchAnswer = get("search", "q" to q)

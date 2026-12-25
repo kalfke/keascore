@@ -20,19 +20,27 @@ class Node {
   find(label) { return this.all().find((n) => n.attributes["aria-label"] === label); }
 }
 
-const page = Object.fromEntries(["main", "tabs", "nav", "bell", "apk", "search"].map((id) => [id, new Node(id)]));
+const page = Object.fromEntries(["main", "tabs", "nav", "cog", "apk", "search"].map((id) => [id, new Node(id)]));
 const now = Date.now();
 const side = (id, name) => ({ id, name, logo: "", score: "", periods: [], winner: false });
 const match = (id, status, start) => ({
   id, status, start, league: "l", sport: "soccer", kind: "match", clock: "", tbd: null, name: "", group: "", venue: "", field: [],
   home: side("h", "Home"), away: side("a", "Away"),
 });
-let me, sent, fail, navigate;
+let me, sent, fail, navigate, game, details = null;
+page.search.q = { focus() {}, value: "" };
 const answers = {
-  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, logo: "https://a.espncdn.com/l.png" }] }),
+  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, standings: true, stats: true, logo: "https://a.espncdn.com/l.png" }] }),
   me: () => me,
   sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5), match("today", "finished", now - 1), match("live", "live", now), match("old", "finished", now - 2 * 864e5)] }),
-  league: () => ({ events: [], tables: [] }),
+  league: () => ({ events: [match("past", "finished", now - 864e5), match("next", "scheduled", now + 36e5)], tables: [] }),
+  leaders: () => ({ leaders: [{ name: "Goals", rows: [{ id: "h", name: "Scorer", team: "Home", logo: "", value: "15" }] }] }),
+  event: () => ({ event: game, weekend: [] }),
+  details: () => ({ details }),
+  search: () => ({ leagues: [{ id: "l" }], teams: [{ id: "h", name: "Home", logo: "", league: "l" }] }),
+  sources: () => ({ events: 5, teams: 2, checks: [{ ok: false, event_id: "next", title: "Home - Away", league: "l", start: now, source: "S", note: "other time" }],
+    hosts: [{ host: "a.example", today: 1, per_day: 9, last: now, blocked_until: 0 }, { host: "b.example", today: 9, per_day: 9, last: now, blocked_until: now + 6e4, last_error: "HTTP 429" }] }),
+  day: () => ({ live: { soccer: 1 }, events: [match("live", "live", now), match("later", "scheduled", now + 1)] }),
   team: () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, events: [] }),
 };
 
@@ -51,6 +59,7 @@ Object.assign(globalThis, {
     const body = JSON.parse(options.body);
     sent.push(body);
     if (fail) return reply(500, { error: "No space left" });
+    if (path === "settings") return reply(200, structuredClone(Object.assign(me, { settings: { ...me.settings, ...body } })));
     me.follows = me.follows.filter((f) => f.id !== body.id);
     if (body.on) me.follows.push({ name: "", logo: "", sport: "soccer", notify: true, ...body });
     return reply(200, structuredClone(me));
@@ -161,6 +170,126 @@ test("an error of the server is on the page, and the bell stays", async () => {
   fail = false;
   assert.match(page.main.text, /No space left/);
   assert.equal(pressed("Notifications for League"), "true");
+});
+
+test("the matches of a day, with the filter for live ones", async () => {
+  await open("#/matches");
+  const rows = () => page.main.all().filter((n) => n.attributes.href?.startsWith("#/event/")).map((n) => n.attributes.href.slice(8));
+  assert.deepEqual(rows(), ["live", "later"]);
+  const chip = (name) => page.main.all().find((n) => n.attributes.class === "chip" && n.text.trim() === name);
+  await chip("Live").listeners.click();
+  await settle();
+  assert.deepEqual(rows(), ["live"]);
+  await chip("All").listeners.click();
+  await settle();
+  await page.main.find("One week on").listeners.click();
+  await settle();
+  assert.ok(chip("Today"), "a way back to today");
+  await chip("Today").listeners.click();
+  await settle();
+  assert.equal(chip("Today"), undefined);
+});
+
+test("a match page shows the score first, and then the details", async () => {
+  game = { ...match("m", "live", now), seq: 1, incidents: [{ clock: "5'", kind: "goal", home: true, player: "Scorer" }], round: "", tv: "" };
+  Object.assign(game.home, { score: "1" });
+  Object.assign(game.away, { score: "0" });
+  await open("#/event/m");
+  assert.match(page.main.text, /1 - 0/);
+  assert.match(page.main.text, /Scorer/);
+  assert.doesNotMatch(page.main.text, /Statistics/);
+  const player = (name) => ({ number: "9", name, position: "F", changed: false });
+  details = { stats: [{ name: "shotsOnTarget", home: "3", away: "1" }], plays: [], attendance: "0",
+    lineups: [{ home: true, formation: "4-4-2", starters: [player("First")], bench: [player("Second")] }] };
+  game = { ...game, seq: 2 };
+  await open("#/event/m");
+  for (const text of [/Shots on target/, /4-4-2/, /First/, /Second/]) assert.match(page.main.text, text);
+  assert.doesNotMatch(page.main.text, /Attendance/);
+});
+
+test("a golf page has a leaderboard with a star for each player", async () => {
+  const entry = { id: "golf:1", pos: "1", name: "Rory", flag: "", score: "-5", detail: "Thru 9" };
+  game = { ...match("g", "live", now), home: null, away: null, sport: "golf", kind: "tournament", name: "Open", field: [entry], incidents: [], seq: 1 };
+  details = null;
+  await open("#/event/g");
+  assert.match(page.main.text, /Leaderboard/);
+  assert.equal(pressed("Follow Rory"), "false");
+});
+
+test("search, the sources and a table", async () => {
+  await open("#/search/ho");
+  assert.match(page.main.text, /Teams and players/);
+  await open("#/search");
+  assert.match(page.main.text, /Write the name/);
+  await open("#/sources");
+  for (const text of [/HTTP 429/, /1 of 9 today/, /other time/]) assert.match(page.main.text, text);
+});
+
+test("a competition has one tab for each subject", async () => {
+  answers.league = () => ({ events: [match("past", "finished", now - 864e5), match("next", "scheduled", now + 36e5)],
+    tables: [{ name: "Table", columns: ["P"], rows: [{ id: "h", name: "Home", logo: "", values: ["42"] }] }] });
+  await open("#/league/l");
+  const names = () => page.tabs.children.map((n) => n.text.trim());
+  const events = () => page.main.all().filter((n) => n.attributes.href?.startsWith("#/event/")).map((n) => n.attributes.href.slice(8));
+  assert.deepEqual(names(), ["Matches", "Results", "Standings", "Statistics"]);
+  assert.deepEqual(events(), ["next"]);
+  await tab(1);
+  assert.deepEqual(events(), ["past"]);
+  await tab(2);
+  assert.deepEqual(events(), []);
+  assert.match(page.main.text, /42/);
+  await tab(3);
+  await settle();
+  for (const text of [/Goals/, /Scorer/, /15/]) assert.match(page.main.text, text);
+  assert.doesNotMatch(page.main.text, /42|Loading/);
+  // Another page, and back: it starts with the matches.
+  await open("#/league/other");
+  assert.deepEqual(names(), ["Matches", "Results"]);
+  await open("#/league/l");
+  assert.deepEqual(events(), ["next"]);
+});
+
+test("a backup source has a visible link, only where its data is", async () => {
+  const credit = () => page.main.all().filter((n) => n.attributes.href?.startsWith("https://")).map((n) => n.attributes.href);
+  const good = [answers.league, answers.leaders];
+  answers.league = () => ({ events: [match("next", "scheduled", now + 36e5)], source: "SportScore",
+    tables: [{ name: "Table", columns: ["P"], rows: [{ id: "", name: "Unknown", logo: "", values: ["42"] }] }] });
+  answers.leaders = () => ({ ...good[1](), source: "NHL" });
+  await open("#/league/l");
+  assert.deepEqual(credit(), []);
+  await tab(2);
+  assert.deepEqual(credit(), ["https://sportscore.com/"]);
+  assert.match(page.main.text, /Powered by SportScore/);
+  // A team without an id has no page.
+  assert.ok(!page.main.all().some((n) => n.attributes.href?.startsWith("#/team/")));
+  await tab(3);
+  await settle();
+  assert.deepEqual(credit(), ["https://www.nhl.com/"]);
+  answers.league = () => ({ events: [{ ...match("next", "live", now), source: "SportScore" }], tables: [] });
+  await open("#/league/other");
+  assert.deepEqual(credit(), ["https://sportscore.com/"]);
+  [answers.league, answers.leaders] = good;
+});
+
+test("the statistics show an error, and the next try can work", async () => {
+  const good = answers.leaders;
+  delete answers.leaders;
+  await open("#/league/l");
+  await tab(3);
+  await settle();
+  assert.match(page.main.text, /The server answered 404/);
+  answers.leaders = good;
+  await tab(3);
+  await settle();
+  assert.match(page.main.text, /Scorer/);
+});
+
+test("a switch of the settings changes only itself", async () => {
+  await open("#/settings");
+  const input = page.main.all().find((n) => n.tag === "input");
+  input.listeners.change({ target: { checked: false } });
+  await settle();
+  assert.deepEqual(sent.at(-1), { reminder: false });
 });
 
 test("no download button without a published app", () => {

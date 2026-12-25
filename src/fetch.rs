@@ -50,6 +50,34 @@ const HOSTS: &[Limits] = &[
         gap_ms: 5_000,
         per_day: 60,
     },
+    // The backups: used only while the first source does not answer.
+    // SportScore allows about 10 000 a day.
+    Limits {
+        host: "sportscore.com",
+        gap_ms: 2_000,
+        per_day: 3_000,
+    },
+    Limits {
+        host: "api-web.nhle.com",
+        gap_ms: 2_000,
+        per_day: 1_000,
+    },
+    Limits {
+        host: "statsapi.mlb.com",
+        gap_ms: 2_000,
+        per_day: 1_000,
+    },
+    Limits {
+        host: "api.openligadb.de",
+        gap_ms: 2_000,
+        per_day: 1_000,
+    },
+    // It allows 500 an hour.
+    Limits {
+        host: "api.jolpi.ca",
+        gap_ms: 3_000,
+        per_day: 100,
+    },
     // Logos: each is asked for once, and then kept.
     Limits {
         host: "a.espncdn.com",
@@ -173,11 +201,45 @@ impl Fetcher {
         }
     }
 
+    /// The answers for all addresses, or the first error.
+    pub async fn all(&self, urls: &[String]) -> Result<Vec<serde_json::Value>> {
+        let mut out = Vec::new();
+        for url in urls {
+            out.push(self.json(url).await?);
+        }
+        Ok(out)
+    }
+
     /// None if the source says that the document did not change.
     pub async fn json_if_new(&self, url: &str) -> Result<Option<serde_json::Value>> {
         match self.get(url, true).await? {
-            Answer::New(b) => parse(url, &b).map(Some),
+            Answer::New(b) => {
+                let value = parse(url, &b);
+                if value.is_err() {
+                    self.forget(url).await?;
+                }
+                value.map(Some)
+            }
             Answer::Unchanged => Ok(None),
+        }
+    }
+
+    /// The content was not stored: without this, the next answer is "not changed", and it stays missing.
+    pub async fn forget(&self, url: &str) -> Result<()> {
+        sqlx::query("DELETE FROM kv WHERE key = ?")
+            .bind(format!("etag:{url}"))
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Tests: ends the pause of all hosts after an error.
+    #[cfg(test)]
+    pub async fn no_pause(&self) {
+        for (host, state) in &self.hosts {
+            let mut state = state.lock().await;
+            state.blocked_until = 0;
+            self.seen.lock().unwrap().insert(host, state.clone());
         }
     }
 
@@ -186,7 +248,10 @@ impl Fetcher {
         let (status, body) = (self.fake.get().expect("a test sends no real request"))(url);
         Some((
             StatusCode::from_u16(status).unwrap(),
-            Tag::default(),
+            Tag {
+                etag: Some("test".into()),
+                modified: None,
+            },
             None,
             body,
         ))
@@ -236,34 +301,15 @@ impl Fetcher {
         }
 
         let tag_key = format!("etag:{url}");
-        let mut req = self.client.get(parsed.clone());
-        if conditional && let Some(tag) = db::get::<Tag>(&self.db, &tag_key).await? {
-            if let Some(v) = tag.etag {
-                req = req.header(header::IF_NONE_MATCH, v);
-            }
-            if let Some(v) = tag.modified {
-                req = req.header(header::IF_MODIFIED_SINCE, v);
-            }
-        }
-        state.today += 1;
-        let send = async {
-            let res = req.send().await?;
-            let status = res.status();
-            let head = |n: header::HeaderName| {
-                let v = res.headers().get(n)?;
-                Some(v.to_str().ok()?.to_owned())
-            };
-            let tag = Tag {
-                etag: head(header::ETAG),
-                modified: head(header::LAST_MODIFIED),
-            };
-            let retry = head(header::RETRY_AFTER);
-            let body = res.bytes().await?;
-            Ok::<Received, reqwest::Error>((status, tag, retry, body.to_vec()))
+        let known: Option<Tag> = if conditional {
+            db::get(&self.db, &tag_key).await?
+        } else {
+            None
         };
+        state.today += 1;
         let sent = match fake {
             Some(answer) => Ok(answer),
-            None => send.await,
+            None => send(&self.client, parsed.clone(), known).await,
         };
         state.last = clock::now();
 
@@ -300,6 +346,36 @@ impl Fetcher {
         db::set(&self.db, &format!("host:{}", limits.host), &*state).await?;
         result
     }
+}
+
+/// `known`: the tag of the copy that is here already.
+async fn send(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    known: Option<Tag>,
+) -> reqwest::Result<Received> {
+    let mut req = client.get(url);
+    if let Some(tag) = known {
+        if let Some(v) = tag.etag {
+            req = req.header(header::IF_NONE_MATCH, v);
+        }
+        if let Some(v) = tag.modified {
+            req = req.header(header::IF_MODIFIED_SINCE, v);
+        }
+    }
+    let res = req.send().await?;
+    let status = res.status();
+    let head = |n: header::HeaderName| {
+        let v = res.headers().get(n)?;
+        Some(v.to_str().ok()?.to_owned())
+    };
+    let tag = Tag {
+        etag: head(header::ETAG),
+        modified: head(header::LAST_MODIFIED),
+    };
+    let retry = head(header::RETRY_AFTER);
+    let body = res.bytes().await?;
+    Ok((status, tag, retry, body.to_vec()))
 }
 
 impl HostState {
@@ -364,6 +440,57 @@ mod tests {
             s.failed(Some((StatusCode::FORBIDDEN, None)), "403".into());
         }
         assert!((86_390..=86_400).contains(&wait(&s)));
+    }
+
+    #[tokio::test]
+    async fn a_real_request_sends_the_tag_and_reads_the_headers() {
+        use axum::{http::HeaderMap, routing::get};
+        let same = |h: HeaderMap| async move {
+            let sent = |n| h.get(n).and_then(|v| v.to_str().ok()).unwrap_or("-");
+            if sent(header::IF_NONE_MATCH) == "\"1\"" && sent(header::IF_MODIFIED_SINCE) == "then" {
+                return (StatusCode::NOT_MODIFIED, HeaderMap::new(), "");
+            }
+            let mut out = HeaderMap::new();
+            out.insert(header::ETAG, "\"1\"".parse().unwrap());
+            out.insert(header::LAST_MODIFIED, "then".parse().unwrap());
+            (StatusCode::OK, out, "body")
+        };
+        let app = axum::Router::new().route("/file", get(same)).route(
+            "/busy",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "70")]) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let url = |p: &str| reqwest::Url::parse(&format!("{base}{p}")).unwrap();
+        let client = reqwest::Client::new();
+
+        let (status, tag, retry, body) = send(&client, url("/file"), None).await.unwrap();
+        assert_eq!((status, retry), (StatusCode::OK, None));
+        assert_eq!(body, b"body");
+        assert_eq!(tag.etag.as_deref(), Some("\"1\""));
+        let again = send(&client, url("/file"), Some(tag)).await.unwrap();
+        assert_eq!(again.0, StatusCode::NOT_MODIFIED);
+        let busy = send(&client, url("/busy"), None).await.unwrap();
+        assert_eq!(
+            (busy.0, busy.2.as_deref()),
+            (StatusCode::TOO_MANY_REQUESTS, Some("70"))
+        );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        assert!(send(&client, url("/file"), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_file_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::connect(dir.path()).await.unwrap();
+        let f = Fetcher::new(db, true).await.unwrap();
+        assert!(f.fake.set(Box::new(|_| (304, vec![]))).is_ok());
+        let url = "https://raw.githubusercontent.com/x.json";
+        assert!(f.json_if_new(url).await.unwrap().is_none());
+        assert!(f.json(url).await.is_err(), "nobody asked for the tag");
+        assert!(f.is_ready("raw.githubusercontent.com"));
     }
 
     #[tokio::test]

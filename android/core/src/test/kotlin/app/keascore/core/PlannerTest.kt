@@ -200,6 +200,30 @@ class PlannerTest {
     }
 
     @Test
+    fun `a new time says the day, and stays news for a day`() {
+        val change = Moment(6, "espn:1", "change", "New time", "Before: 5:00", at = t0 - DAY)
+        val text = planner.notices(state(game), listOf(change), t0 - 2 * HOUR).single().text
+        assertTrue(text, text.startsWith("Sat 26 Dec, 4:30") && text.endsWith("Before: 5:00"))
+        assertTrue(planner.notices(state(game), listOf(change), t0 + MINUTE).isEmpty())
+        val off = game.copy(status = Status.POSTPONED)
+        assertEquals("Before: 5:00", planner.notices(state(off), listOf(change), t0 - 2 * HOUR).single().text)
+    }
+
+    @Test
+    fun `no connection when all live switches are off`() {
+        val off = Settings(start = false, score = false, period = false, redCard = false, leader = false, end = false)
+        assertTrue(planner.live(state(game), t0).isNotEmpty())
+        assertTrue(planner.live(state(game, settings = off), t0).isEmpty())
+    }
+
+    @Test
+    fun `a day of the phone, also when the clock changes`() {
+        val (from, to, date) = planner.day(java.time.LocalDate.of(2027, 3, 14))
+        assertEquals(23 * HOUR, to - from)
+        assertEquals("2027-03-14", date)
+    }
+
+    @Test
     fun `sync answers`() {
         val s = state(game).with(SyncAnswer(5, 1, false, listOf(race), follows = listOf(chelsea)), t0)
         assertEquals(setOf("espn:1", "cal:1"), s.events.keys)

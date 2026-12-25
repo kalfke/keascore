@@ -2,6 +2,7 @@ package app.keascore.android.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -9,6 +10,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 
 /** The same colors as the web app (static/style.css). */
 @Immutable
@@ -48,6 +51,9 @@ private val Dark = KeaColors(
 
 private val LocalKeaColors = staticCompositionLocalOf { Dark }
 
+/** The line height follows the font size. The usual one is 24 sp for each text, also for a small one. */
+private val Type = Typography().run { copy(bodyLarge = bodyLarge.copy(fontSize = 14.sp, lineHeight = 1.25.em, letterSpacing = 0.sp)) }
+
 object Kea {
     val colors: KeaColors @Composable get() = LocalKeaColors.current
 }
@@ -61,5 +67,5 @@ fun KeaScoreTheme(content: @Composable () -> Unit) {
         onSurface = c.text, surfaceVariant = c.card2, onSurfaceVariant = c.dim, surfaceContainer = c.card,
         outline = c.dim, outlineVariant = c.line, error = c.live,
     )
-    CompositionLocalProvider(LocalKeaColors provides c) { MaterialTheme(colorScheme = scheme, content = content) }
+    CompositionLocalProvider(LocalKeaColors provides c) { MaterialTheme(scheme, typography = Type, content = content) }
 }

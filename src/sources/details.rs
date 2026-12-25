@@ -235,6 +235,91 @@ fn tables(league: &crate::catalog::League, v: &Value, wanted: &[&str], out: &mut
     });
 }
 
+/// One list of the best players, for example "Goals"
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Leaders {
+    pub name: String,
+    pub rows: Vec<Leader>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Leader {
+    /// The page to open: the team, or the golf player
+    pub id: String,
+    pub name: String,
+    pub team: String,
+    pub logo: String,
+    pub value: String,
+}
+
+pub fn leaders(league: &crate::catalog::League, root: &Value) -> Vec<Leaders> {
+    let mut all = list(root, "/leaders/categories");
+    if all.is_empty() {
+        all = list(root, "/stats");
+    }
+    all.iter()
+        // In baseball, one pitch is enough to lead this list.
+        .filter(|c| c["name"] != "opponentAvg")
+        .map(|c| Leaders {
+            name: text(c, "/displayName"),
+            rows: list(c, "/leaders")
+                .iter()
+                .take(10)
+                .map(|l| leader(league, &text(c, "/name"), l))
+                .filter(|l| !l.name.is_empty())
+                .collect(),
+        })
+        .filter(|c| !c.rows.is_empty())
+        .collect()
+}
+
+fn leader(league: &crate::catalog::League, category: &str, l: &Value) -> Leader {
+    let who = &l["athlete"];
+    let team = [&l["team"], &who["team"]]
+        .into_iter()
+        .find(|t| t.is_object())
+        .unwrap_or(&Value::Null);
+    let page = if league.sport == "golf" { who } else { team };
+    let page = text(page, "/id");
+    let logo = [text(team, "/logos/0/href"), text(who, "/flag/href")];
+    Leader {
+        id: if page.is_empty() {
+            page
+        } else {
+            super::espn::team_id(league, &page)
+        },
+        name: text(who, "/displayName"),
+        team: text(team, "/displayName"),
+        logo: logo.into_iter().find(|l| !l.is_empty()).unwrap_or_default(),
+        value: leader_value(league.sport, category, l),
+    }
+}
+
+/// The text of the source can be a full line of numbers ("Matches: 16, Goals: 15"), or be rounded
+/// too much: 13.5 sacks are "14".
+fn leader_value(sport: &str, category: &str, l: &Value) -> String {
+    let shown = text(l, "/displayValue");
+    let number = shown.replace(['$', '%', ','], "");
+    if sport != "football" && number.parse::<f64>().is_ok() {
+        return shown;
+    }
+    let Some(n) = l["value"].as_f64() else {
+        return shown;
+    };
+    if matches!(category, "avg" | "OPS" | "onBasePct" | "slugAvg") {
+        // Baseball writes .316
+        let s = format!("{n:.3}");
+        return s.strip_prefix('0').map_or(s.clone(), str::to_owned);
+    }
+    if n.fract() == 0.0 {
+        format!("{n:.0}")
+    } else if sport == "football" {
+        format!("{n:.1}")
+    } else {
+        format!("{n:.2}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +379,62 @@ mod tests {
     fn an_empty_answer_is_not_an_error() {
         let d = details(&Value::Null);
         assert!(d.stats.is_empty() && d.lineups.is_empty() && d.plays.is_empty());
+    }
+
+    #[test]
+    fn the_best_players_have_short_values() {
+        let one = |id: &str, category: &str, value: f64, shown: &str| {
+            let l = catalog::league(id).unwrap();
+            let team =
+                serde_json::json!({"id": "7", "displayName": "Team", "logos": [{"href": "t.png"}]});
+            let list = serde_json::json!([{"name": category, "displayName": "Name", "leaders": [
+                {"value": value, "displayValue": shown, "athlete": {"id": "9", "displayName": "Player", "team": team}},
+                {"value": 1.0, "displayValue": "1", "athlete": {}}]}]);
+            // Soccer has another form.
+            let root = if l.sport == "soccer" {
+                serde_json::json!({ "stats": list })
+            } else {
+                serde_json::json!({"leaders": {"categories": list}})
+            };
+            let all = leaders(&l, &root);
+            assert_eq!(
+                (all.len(), all[0].rows.len()),
+                (1, 1),
+                "without a name: no row"
+            );
+            all[0].rows[0].clone()
+        };
+        let goals = one(
+            "soccer/eng.1",
+            "goalsLeaders",
+            15.0,
+            "Matches: 16, Goals: 15",
+        );
+        assert_eq!(
+            (goals.value.as_str(), goals.id.as_str()),
+            ("15", "soccer:7")
+        );
+        assert_eq!(
+            (goals.team.as_str(), goals.logo.as_str()),
+            ("Team", "t.png")
+        );
+        let value = |id, category, v, shown| one(id, category, v, shown).value;
+        assert_eq!(
+            value("baseball/mlb", "avg", 0.315_69, "179-567, 42 HR"),
+            ".316"
+        );
+        assert_eq!(value("baseball/mlb", "OPS", 1.033_49, "179-567"), "1.033");
+        assert_eq!(
+            value("baseball/mlb", "ERA", 1.803_4, "174.2 IP, 35 ER"),
+            "1.80"
+        );
+        assert_eq!(value("football/nfl", "sacks", 13.5, "14"), "13.5");
+        assert_eq!(
+            value("basketball/nba", "pointsPerGame", 36.033, "36.0"),
+            "36.0"
+        );
+        assert_eq!(one("golf/pga", "wins", 5.0, "5").id, "golf:9");
+        assert!(leaders(&catalog::league("golf/pga").unwrap(), &Value::Null).is_empty());
     }
 
     #[test]

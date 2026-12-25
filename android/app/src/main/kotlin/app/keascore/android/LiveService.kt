@@ -88,12 +88,13 @@ class LiveService : Service() {
 
     private fun lines(): List<String> = active().sortedBy { it.status != Status.LIVE }.map { e ->
         val (home, away) = e.home to e.away
-        when {
+        val text = when {
             home != null && away != null && home.score.isNotEmpty() ->
                 "${home.name} ${home.score} - ${away.score} ${away.name}  ${e.clock}".trim()
 
             else -> "${e.title}  ${e.clock}".trim()
         }
+        if (e.source.isEmpty()) text else "$text · ${e.source}"
     }
 
     override fun onDestroy() {

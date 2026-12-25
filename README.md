@@ -20,6 +20,22 @@ There is no sign-in: all clients share one list of favorites. Run it only on a p
 | [TheSportsDB](https://www.thesportsdb.com/documentation) | WEC, IMSA, WRC, Formula E, DTM, WorldSBK, BTCC, Dakar, Bulgarian league, USL League Two; second source for the others | yes |
 | [sportstimes/f1](https://github.com/sportstimes/f1) | F2, F3, F1 Academy; second source for F1, IndyCar, MotoGP | open data |
 
+### Backups
+
+When ESPN does not answer, the server asks other sources (`src/sources/backup.rs`). ESPN always wins when it is back.
+
+| Source | Scores | Tables | Statistics |
+|---|---|---|---|
+| [SportScore](https://sportscore.com/developers/) (wants a visible link) | soccer, NBA, WNBA | large soccer leagues, NBA, WNBA | the same |
+| api-web.nhle.com | NHL | NHL | NHL |
+| statsapi.mlb.com | MLB | MLB | MLB |
+| [OpenLigaDB](https://www.openligadb.de) | Bundesliga | Bundesliga | Bundesliga |
+| [Jolpica](https://github.com/jolpica/jolpica-f1) | | Formula 1 | |
+| TheSportsDB | some final results: the free key gives 3 games a day | | |
+
+A match of a backup is used only if both teams and the start time fit, and no other match fits as well. A score that
+goes down after a change of the source must come two times. A table is used only if most of its teams are known.
+
 The leagues are in `src/catalog.rs`. TheSportsDB and sportstimes/f1 have no live scores in the free version:
 for those, the clock decides if an event runs, and results come later or not at all.
 
@@ -93,7 +109,7 @@ that match only and also shows its setting after the end. These matches follow t
 ### Updates of the app
 
 When the app comes to the front (at most once an hour), it asks its server for the newest version. If there
-is one, a dialog offers to download and install it. "Later" hides that version; **Alerts → This phone** still
+is one, a dialog offers to download and install it. "Later" hides that version; **Settings → This phone** still
 offers it. The app checks the SHA-256 of the download, and Android asks before each install. A debug build
 does not check by itself, because it has another key.
 

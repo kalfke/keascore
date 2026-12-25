@@ -118,6 +118,13 @@ impl Store {
                     for mut m in diff::moments(old, &e, now) {
                         seq += 1;
                         m.seq = seq;
+                        if !e.source.is_empty() {
+                            m.text = [m.text.as_str(), &format!("Source: {}", e.source)]
+                                .into_iter()
+                                .filter(|t| !t.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                        }
                         tracing::info!("{}: {} | {}", m.kind, m.title, m.text);
                         news.push(m);
                     }

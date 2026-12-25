@@ -5,6 +5,7 @@ import {
 const PATHS = {
   star: "M12 17.3 18.2 21l-1.6-7L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2 7.5 14l-1.7 7z",
   bell: "M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2m6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1z",
+  cog: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6",
   belloff: "M20 18.7 7.8 6.1 5.3 3.5 4 4.8l2.8 2.8A7.700 7.700 0 0 0 6 11v5l-2 2v1h13.7l2 2 1.300-1.300zM12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2m6-7.300V11c0-3.100-1.600-5.600-4.500-6.300V4a1.500 1.500 0 0 0-3 0v.7l-1 .3z",
   list: "M3 5h18v3H3zm0 5.500h18v3H3zM3 16h18v3H3z",
   cup: "M19 5h-2V3H7v2H5a2 2 0 0 0-2 2v1a5 5 0 0 0 4.400 4.900A5 5 0 0 0 11 15.900V19H7v2h10v-2h-4v-3.100a5 5 0 0 0 3.600-3A5 5 0 0 0 21 8V7a2 2 0 0 0-2-2M5 8V7h2v3.800A3 3 0 0 1 5 8m14 0a3 3 0 0 1-2 2.800V7h2z",
@@ -133,8 +134,24 @@ function showError(e) {
 
 // ----- Parts -----
 
+/** The backup sources of what the page shows now. SportScore allows its use only with a visible link. */
+const credits = new Set();
+const CREDITS = {
+  SportScore: ["Powered by SportScore", "https://sportscore.com/"],
+  NHL: ["Data: NHL", "https://www.nhl.com/"],
+  MLB: ["Data: MLB", "https://www.mlb.com/"],
+  Jolpica: ["Data: Jolpica F1 (CC BY-NC-SA 4.0)", "https://github.com/jolpica/jolpica-f1"],
+  OpenLigaDB: ["Data: OpenLigaDB", "https://www.openligadb.de/"],
+  TheSportsDB: ["Data: TheSportsDB", "https://www.thesportsdb.com/"],
+};
+const credit = () => {
+  const shown = [...credits].filter((s) => CREDITS[s]);
+  return shown.length > 0 && h("p", { className: "credit" }, shown.map((s) => h("a", { href: CREDITS[s][1], target: "_blank", rel: "noopener" }, CREDITS[s][0])));
+};
+
 /** `withBell`: in the favorites. The bell also shows its setting after the end. */
 function eventRow(e, withDay, withBell) {
+  credits.add(e.source);
   const w = when(e, withDay);
   const time = h("div", { className: "when" }, h("div", {}, w.top), h("div", { className: w.live ? "live" : "" }, w.low));
   let body;
@@ -230,12 +247,11 @@ async function favoritesPage() {
   tabs(["matches", "teams", "leagues"].map((t) => ({ name: { matches: "Matches", teams: "Teams", leagues: "Competitions" }[t], on: fav.tab === t, go: go(t) })));
   if (fav.tab === "matches") {
     const { events } = await api("sync");
-    const now = Date.now();
     // What runs or ended today is with the matches of today. The next day, the results go down, for one day.
     const today = new Date();
     const endedOn = (day) => events.filter((e) => e.status === "finished" && (e.last_day ?? isoDate(startOf(e))) === isoDate(day));
     const past = endedOn(addDays(today, -1));
-    const next = events.filter((e) => e.status === "scheduled" && e.start > today - 864e5).sort((a, b) => a.start - b.start).slice(0, 80);
+    const next = events.filter((e) => e.status === "scheduled" && isoDate(startOf(e)) >= isoDate(today)).sort((a, b) => a.start - b.start).slice(0, 80);
     const days = new Map();
     const add = (day, e) => days.set(isoDate(day), [...(days.get(isoDate(day)) ?? []), e]);
     for (const e of [...events.filter((x) => x.status === "live"), ...endedOn(today)]) add(today, e);
@@ -286,6 +302,7 @@ async function eventPage(id) {
   const details = more.details;
   const l = league(e.league);
   tabs([{ name: l.name, href: link("league", l.id), on: true }]);
+  credits.add(e.source);
   const w = when(e);
   const mine = ids();
   const date = startOf(e).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -341,28 +358,72 @@ async function eventPage(id) {
   return out;
 }
 
-function split(events) {
-  const past = events.filter((e) => ["finished", "cancelled", "postponed"].includes(e.status)).reverse().slice(0, 20);
-  const next = events.filter((e) => ["live", "scheduled"].includes(e.status)).slice(0, 40);
+function split(events, most = 0) {
+  const past = events.filter((e) => ["finished", "cancelled", "postponed"].includes(e.status)).reverse().slice(0, most || 20);
+  const next = events.filter((e) => ["live", "scheduled"].includes(e.status)).slice(0, most || 40);
   return { past, next };
 }
 
+const comp = { id: "", tab: "matches", leaders: null, asked: false };
+
+/** One tab for each subject. The statistics are asked for only in their tab: the source needs some seconds. */
 async function leaguePage(id) {
-  const data = await api(`league?id=${encodeURIComponent(id)}`);
+  if (comp.id !== id) Object.assign(comp, { id, tab: "matches", leaders: null, asked: false });
   const l = league(id);
-  tabs([{ name: l.name, on: true }]);
-  const { past, next } = split(data.events);
-  const mine = ids();
-  return [
-    h("section", { className: "card" }, leagueHead(id)),
-    next.length > 0 && [h("h2", {}, "Next"), h("section", { className: "card" }, next.map((e) => eventRow(e, true)))],
-    data.tables.map((t) => [h("h2", {}, t.name), h("section", { className: "card scroll" }, h("table", {},
-      h("tr", {}, h("th", {}, "#"), h("th"), t.columns.map((c) => h("th", {}, c))),
-      t.rows.map((r, i) => h("tr", { className: mine.has(r.id) ? "me" : "" }, h("td", {}, String(i + 1)), h("td", {}, h("a", { href: link("team", r.id) }, logo(r.logo, r.name, 20), r.name)), r.values.map((v) => h("td", {}, v))))))]),
-    past.length > 0 && [h("h2", {}, "Results"), h("section", { className: "card" }, past.map((e) => eventRow(e, true)))],
-    !data.events.length && empty("No events in the calendar of this competition now."),
-  ];
+  const list = [["matches", "Matches"], ["results", "Results"], l.standings && ["standings", "Standings"], l.stats && ["stats", "Statistics"]].filter(Boolean);
+  tabs(list.map(([tab, name]) => ({ name, on: comp.tab === tab, go: () => ((comp.tab = tab), show()) })));
+  const data = await api(`league?id=${encodeURIComponent(id)}`);
+  return [h("section", { className: "card" }, leagueHead(id)), leagueTab[comp.tab](id, data)];
 }
+
+/** The matches below their day. */
+function byDay(events) {
+  const days = Map.groupBy(events, (e) => isoDate(startOf(e)));
+  return [...days].map(([, list]) => [
+    h("h2", {}, startOf(list[0]).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })),
+    h("section", { className: "card" }, list.map((e) => eventRow(e))),
+  ]);
+}
+
+const leagueTab = {
+  matches: (_, { events }) => {
+    const next = split(events, 100).next;
+    return next.length ? byDay(next) : empty("No matches in the calendar now.");
+  },
+  results: (_, { events }) => {
+    const past = split(events, 100).past;
+    return past.length ? byDay(past) : empty("No results now.");
+  },
+  standings: (_, { tables, source }) => {
+    if (tables.length) credits.add(source);
+    const mine = ids();
+    return tables.length ? tables.map((t) => [h("h2", {}, t.name), h("section", { className: "card scroll" }, h("table", {},
+      h("tr", {}, h("th", {}, "#"), h("th"), t.columns.map((c) => h("th", {}, c))),
+      t.rows.map((r, i) => h("tr", { className: mine.has(r.id) ? "me" : "" }, h("td", {}, String(i + 1)), h("td", {}, h(r.id ? "a" : "span", { className: "who", href: r.id && link("team", r.id) }, logo(r.logo, r.name, 20), r.name)), r.values.map((v) => h("td", {}, v))))))]) : empty("No standings now.");
+  },
+  stats: (id) => {
+    if (!comp.leaders) {
+      if (!comp.asked) {
+        comp.asked = true;
+        const here = () => comp.id === id && comp.tab === "stats" && location.hash === link("league", id);
+        api(`leaders?id=${encodeURIComponent(id)}`).then((d) => {
+          if (comp.id !== id) return;
+          Object.assign(comp, { leaders: d.leaders, source: d.source });
+          if (here()) show();
+        }, (e) => {
+          if (comp.id === id) comp.asked = false;
+          if (here()) (main.replaceChildren(), showError(e));
+        });
+      }
+      return empty("Loading…");
+    }
+    credits.add(comp.source);
+    return comp.leaders.length ? comp.leaders.map((c) => [h("h2", {}, c.name), h("section", { className: "card" }, h("table", {},
+      c.rows.map((r, i) => h("tr", {}, h("td", {}, String(i + 1)),
+        h("td", {}, h(r.id ? "a" : "span", { href: r.id && link("team", r.id), className: "who" }, logo(r.logo, r.team || r.name, 24), h("span", {}, r.name, r.team && h("small", { className: "sub" }, r.team)))),
+        h("td", {}, h("b", {}, r.value))))))]) : empty("No statistics now.");
+  },
+};
 
 async function teamPage(id) {
   const { team, events } = await api(`team?id=${encodeURIComponent(id)}`);
@@ -423,7 +484,7 @@ async function sourcesPage() {
 
 // ----- Router -----
 
-const NAV = [["", "Favorites", "star"], ["matches", "Matches", "list"], ["leagues", "Competitions", "cup"], ["settings", "Settings", "bell"]];
+const NAV = [["", "Favorites", "star"], ["matches", "Matches", "list"], ["leagues", "Competitions", "cup"], ["settings", "Settings", "cog"]];
 const pages = { "": favoritesPage, matches: matchesPage, leagues: leaguesPage, event: eventPage, league: leaguePage, team: teamPage, search: searchPage, settings: settingsPage, sources: sourcesPage };
 let turn = 0;
 let shown = "";
@@ -440,9 +501,10 @@ async function show() {
       Object.assign(state, all);
       setMe(me);
     }
+    credits.clear();
     const content = await (pages[page] ?? favoritesPage)(id);
     if (mine !== turn) return; // a newer page is on its way
-    main.replaceChildren(...content.flat(Infinity).filter(Boolean));
+    main.replaceChildren(...[content, credit()].flat(Infinity).filter(Boolean));
   } catch (e) {
     if (mine !== turn) return;
     if (shown !== location.hash) main.replaceChildren();
@@ -452,7 +514,7 @@ async function show() {
   shown = location.hash;
 }
 
-$("bell").append(icon("bell"));
+$("cog").append(icon("cog"));
 $("apk").append(icon("download"));
 // Only a server with a published app shows the button.
 api("android").then(({ version_name }) => {

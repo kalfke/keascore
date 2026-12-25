@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,8 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -84,7 +85,7 @@ sealed interface Screen {
     data object Matches : Screen
     data object Favorites : Screen
     data object Competitions : Screen
-    data object Notifications : Screen
+    data object Settings : Screen
     data class EventPage(val id: String) : Screen
     data class LeaguePage(val id: String) : Screen
     data class TeamPage(val id: String) : Screen
@@ -98,7 +99,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val message = MutableStateFlow<String?>(null)
 
     fun open(s: Screen) {
-        val root = s is Screen.Matches || s is Screen.Favorites || s is Screen.Competitions || s is Screen.Notifications
+        val root = s is Screen.Matches || s is Screen.Favorites || s is Screen.Competitions || s is Screen.Settings
         if (root) stack.clear()
         if (stack.lastOrNull() != s) stack.add(s)
     }
@@ -195,7 +196,7 @@ private fun App(model: AppModel) {
                 Screen.Matches -> MatchesScreen(state, model)
                 Screen.Favorites -> FavoritesScreen(state, model)
                 Screen.Competitions -> CompetitionsScreen(state, model)
-                Screen.Notifications -> NotificationsScreen(state, model)
+                Screen.Settings -> SettingsScreen(state, model)
                 is Screen.EventPage -> EventScreen(state, model, screen.id)
                 is Screen.LeaguePage -> LeagueScreen(state, model, screen.id)
                 is Screen.TeamPage -> TeamScreen(state, model, screen.id)
@@ -216,7 +217,7 @@ private fun BottomBar(model: AppModel) {
         Triple(Screen.Favorites, "Favorites", Icons.Default.Star),
         Triple(Screen.Matches, "Matches", Icons.AutoMirrored.Filled.List),
         Triple(Screen.Competitions, "Leagues", Icons.Default.DateRange),
-        Triple(Screen.Notifications, "Alerts", Icons.Default.Notifications),
+        Triple(Screen.Settings, "Settings", Icons.Default.Settings),
     )
     Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(Kea.colors.nav).fillMaxWidth()) {
         tabs.forEach { (screen, name, icon) ->
@@ -224,11 +225,11 @@ private fun BottomBar(model: AppModel) {
             val color = if (on) Kea.colors.accent else Kea.colors.dim
             Column(
                 Modifier.weight(1f).clip(CircleShape).background(if (on) Kea.colors.navOn else Color.Transparent)
-                    .clickable { model.open(screen) }.padding(vertical = 10.dp),
+                    .clickable { model.open(screen) }.padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(icon, null, tint = color)
-                Text(name, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Icon(icon, null, Modifier.size(22.dp), tint = color)
+                Text(name, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -238,7 +239,7 @@ private fun BottomBar(model: AppModel) {
 @Composable
 fun TopBar(model: AppModel, tabs: List<Pair<String, Int>>, selected: Int, onTab: (Int) -> Unit = {}) {
     Column(Modifier.fillMaxWidth().background(Kea.colors.head).statusBarsPadding()) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (model.stack.size > 1) {
                 IconButton(model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
             }
@@ -247,7 +248,7 @@ fun TopBar(model: AppModel, tabs: List<Pair<String, Int>>, selected: Int, onTab:
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
             tabs.forEachIndexed { i, (name, live) ->
                 Column(Modifier.clickable { onTab(i) }.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                    Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                         Text(name, color = if (i == selected) Color.White else Kea.colors.headDim, fontWeight = FontWeight.Medium)
                         if (live > 0) Text("$live", Modifier.background(Kea.colors.live, CircleShape).padding(horizontal = 6.dp), Color.White, fontSize = 11.sp)
                     }
@@ -261,7 +262,7 @@ fun TopBar(model: AppModel, tabs: List<Pair<String, Int>>, selected: Int, onTab:
 @Composable
 private fun SearchField(model: AppModel, modifier: Modifier) {
     var text by rememberSaveable { mutableStateOf((model.stack.last() as? Screen.Search)?.text.orEmpty()) }
-    Row(modifier.clip(CircleShape).background(Color.White).padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.clip(CircleShape).background(Color.White).padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Search, null, Modifier.padding(end = 10.dp), tint = Color(0xFF222226))
         Box(Modifier.weight(1f)) {
             if (text.isEmpty()) Text("Search KeaScore", color = Color(0xFF6C6D7A))

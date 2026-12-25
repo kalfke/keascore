@@ -63,18 +63,21 @@ import app.keascore.core.Api
 import app.keascore.core.Details
 import app.keascore.core.Event
 import app.keascore.core.Follow
+import app.keascore.core.Leaders
+import app.keascore.core.LeagueTab
 import app.keascore.core.LocalState
 import app.keascore.core.Planner
 import app.keascore.core.Settings
 import app.keascore.core.Side
 import app.keascore.core.Sport
 import app.keascore.core.Status
+import app.keascore.core.Table
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-private val PAGE = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 130.dp)
+private val PAGE = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 110.dp)
 
 /** The answer of the server for a page: again every [every] ms while the page is visible. */
 private class Loaded<T>(val value: T?, val error: String?)
@@ -97,8 +100,12 @@ private fun <T> load(model: AppModel, vararg keys: Any?, every: Long = 0, read: 
 }
 
 @Composable
-private fun Page(content: LazyListScope.() -> Unit) =
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PAGE, verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+private fun Page(sources: List<String> = emptyList(), content: LazyListScope.() -> Unit) =
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PAGE, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        content()
+        val used = sources.filter { it.isNotEmpty() }.distinct()
+        if (used.isNotEmpty()) item { Credit(used) }
+    }
 
 private fun LazyListScope.problem(error: String?) {
     if (error != null) item { Text(error, Modifier.fillMaxWidth().padding(6.dp), color = Kea.colors.live, fontSize = 13.sp) }
@@ -147,7 +154,7 @@ fun MatchesScreen(state: LocalState, model: AppModel) {
         .filter { sport == 0 || it.sport == sports.getOrNull(sport - 1)?.id }
         .filter { filter != 1 || it.status == Status.LIVE }
         .filter { filter != 2 || it.isFollowed(state.followIds) }
-    Page {
+    Page(events.map { it.source }) {
         item {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -211,7 +218,7 @@ private fun FavoriteMatches(state: LocalState, model: AppModel) {
     val next = events.filter { it.status == Status.SCHEDULED }.sortedBy { it.start }.take(80)
     val now = events.filter { it.status == Status.LIVE || (it.status == Status.FINISHED && it.endDate() == today) }
     val days = (now.map { today to it } + next.map { it.date() to it }).groupBy({ it.first }, { it.second }).toSortedMap()
-    Page {
+    Page(events.map { it.source }) {
         if (sports.size > 1) item { SportChips(sports, sport) { picked = it } }
         if (all.isEmpty()) item { Empty("No matches now.") }
         days.forEach { (day, list) ->
@@ -242,7 +249,7 @@ private fun FavoriteTiles(state: LocalState, model: AppModel, kind: String) {
         }
         LazyVerticalGrid(
             GridCells.Adaptive(160.dp),
-            contentPadding = PaddingValues(bottom = 130.dp),
+            contentPadding = PaddingValues(bottom = 110.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -300,40 +307,102 @@ private fun LazyListScope.nextAndPast(state: LocalState, model: AppModel, events
 fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
     val league = state.league(id)
     val loaded = load(model, id) { it.league(id) }
-    var tab by rememberSaveable(id) { mutableIntStateOf(0) }
-    val tables = loaded.value?.tables.orEmpty()
-    TopBar(model, listOf(league.name to 0) + if (tables.isNotEmpty()) listOf("Standings" to 0) else emptyList(), tab) { tab = it }
-    Page {
-        problem(loaded.error)
-        if (tab == 0) {
-            item { Card { LeagueHeader(state, league, model, link = false) } }
-            val events = loaded.value?.events ?: state.events.values.filter { it.league == id }.sortedBy { it.start }
-            if (loaded.value != null && events.isEmpty()) item { Empty("No events in the calendar of this competition now.") }
-            nextAndPast(state, model, events)
-        } else {
-            tables.forEach { t ->
-                item { Heading(t.name) }
-                item {
-                    Card {
-                        val width = if (t.columns.size > 5) 32 else 44
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Box(Modifier.weight(1f))
-                            t.columns.forEach { Cell(it, width, color = Kea.colors.dim) }
-                        }
-                        t.rows.forEachIndexed { i, r ->
-                            Line()
-                            Row(
-                                Modifier.background(if (r.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
-                                    .clickable { model.open(Screen.TeamPage(r.id)) }.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("${i + 1}", Modifier.width(26.dp), color = Kea.colors.dim, fontSize = 13.sp)
-                                Logo(r.logo, r.name, 20.dp)
-                                Text(r.name, Modifier.weight(1f).padding(start = 8.dp), color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
-                                r.values.forEachIndexed { n, v -> Cell(v, width, bold = n == r.values.lastIndex) }
-                            }
-                        }
+    var tab by rememberSaveable(id) { mutableStateOf(LeagueTab.MATCHES) }
+    val tabs = league.tabs
+    TopBar(model, tabs.map { it.title to 0 }, tabs.indexOf(tab)) { tab = tabs[it] }
+    // Only for its own tab: the source needs some seconds.
+    val stats = if (tab == LeagueTab.STATS) load(model, id) { it.leaders(id) } else null
+    val events = loaded.value?.events ?: state.events.values.filter { it.league == id }.sortedBy { it.start }
+    val open = events.filter { it.status == Status.LIVE || it.status == Status.SCHEDULED }
+    val credit = when (tab) {
+        LeagueTab.STANDINGS -> listOf(loaded.value?.source.orEmpty())
+        LeagueTab.STATS -> listOf(stats?.value?.source.orEmpty())
+        else -> events.map { it.source }
+    }
+    Page(credit) {
+        problem(loaded.error ?: stats?.error)
+        item { Card { LeagueHeader(state, league, model, link = false) } }
+        when (tab) {
+            LeagueTab.MATCHES -> days(model, open.take(100), "No matches in the calendar now.".takeIf { loaded.value != null })
+
+            LeagueTab.RESULTS -> days(model, (events - open.toSet()).reversed().take(100), "No results now.".takeIf { loaded.value != null })
+
+            LeagueTab.STANDINGS -> {
+                val tables = loaded.value?.tables
+                if (tables?.isEmpty() == true) item { Empty("No standings now.") }
+                tables.orEmpty().forEach { table(state, model, it) }
+            }
+
+            LeagueTab.STATS -> {
+                val leaders = stats?.value?.leaders
+                if (leaders == null && stats?.error == null) item { Empty("Loading…") }
+                if (leaders?.isEmpty() == true) item { Empty("No statistics now.") }
+                leaders.orEmpty().forEach { leaders(model, it) }
+            }
+        }
+    }
+}
+
+/** The matches of one competition below their day. [none]: the text for an empty list. */
+private fun LazyListScope.days(model: AppModel, events: List<Event>, none: String?) {
+    if (events.isEmpty() && none != null) item { Empty(none) }
+    events.groupBy { it.date() }.forEach { (day, list) ->
+        item { Heading(dayHeading(day, LocalDate.now())) }
+        item {
+            Card {
+                list.forEachIndexed { i, e ->
+                    if (i > 0) Line()
+                    EventRow(e, withDay = false) { model.open(Screen.EventPage(e.id)) }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table) {
+    item { Heading(t.name) }
+    item {
+        Card {
+            val width = if (t.columns.size > 5) 32 else 44
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Box(Modifier.weight(1f))
+                t.columns.forEach { Cell(it, width, color = Kea.colors.dim) }
+            }
+            t.rows.forEachIndexed { i, r ->
+                Line()
+                Row(
+                    Modifier.background(if (r.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
+                        .clickable(r.id.isNotEmpty()) { model.open(Screen.TeamPage(r.id)) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${i + 1}", Modifier.width(26.dp), color = Kea.colors.dim, fontSize = 13.sp)
+                    Logo(r.logo, r.name, 20.dp)
+                    Text(r.name, Modifier.weight(1f).padding(start = 8.dp), color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                    r.values.forEachIndexed { n, v -> Cell(v, width, bold = n == r.values.lastIndex) }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.leaders(model: AppModel, l: Leaders) {
+    item { Heading(l.name) }
+    item {
+        Card {
+            l.rows.forEachIndexed { i, r ->
+                if (i > 0) Line()
+                Row(
+                    Modifier.clickable(r.id.isNotEmpty()) { model.open(Screen.TeamPage(r.id)) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    Arrangement.spacedBy(8.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Text("${i + 1}", Modifier.width(22.dp), color = Kea.colors.dim, fontSize = 13.sp)
+                    Logo(r.logo, r.team.ifEmpty { r.name }, 24.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(r.name, color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                        if (r.team.isNotEmpty()) Text(r.team, color = Kea.colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                     }
+                    Text(r.value, color = Kea.colors.text, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -347,7 +416,8 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
     val team = loaded.value?.team
     val name = team?.name ?: follow?.name.orEmpty()
     TopBar(model, listOf(name to 0), 0)
-    Page {
+    val events = loaded.value?.events ?: state.events.values.filter { it.isFollowed(setOf(id)) }.sortedBy { it.start }
+    Page(events.map { it.source }) {
         item {
             Card {
                 Row(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -358,7 +428,6 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
             }
         }
         problem(loaded.error)
-        val events = loaded.value?.events ?: state.events.values.filter { it.isFollowed(setOf(id)) }.sortedBy { it.start }
         if (loaded.value != null && events.isEmpty()) item { Empty("No matches in the calendar now.") }
         nextAndPast(state, model, events)
     }
@@ -404,7 +473,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
         return
     }
     val details = if (e.kind == "match" && e.sport != "tennis") load(model, id, e.status, e.clock) { it.details(id) }.value?.details else null
-    Page {
+    Page(listOf(e.source)) {
         problem(loaded.error)
         item { Score(e, model) }
         val weekend = loaded.value?.weekend.orEmpty()
@@ -502,7 +571,7 @@ private fun Score(e: Event, model: AppModel) = Card {
 private fun BigSide(s: Side, modifier: Modifier, model: AppModel) =
     Column(modifier.clickable { model.open(Screen.TeamPage(s.id)) }, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Logo(s.logo, s.name, 60.dp)
-        Text(s.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, fontSize = 15.sp)
+        Text(s.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, fontSize = 14.sp)
         if (s.record.isNotEmpty()) Text(s.record, color = Kea.colors.dim, fontSize = 12.sp)
     }
 
@@ -578,7 +647,7 @@ private fun LazyListScope.stats(e: Event, d: Details) {
     }
 }
 
-// ----- Notifications -----
+// ----- Settings -----
 
 private class Toggle(val name: String, val text: String, val get: (Settings) -> Boolean, val set: (Settings, Boolean) -> Settings)
 
@@ -597,12 +666,13 @@ private val TOGGLES = listOf(
 
 @SuppressLint("BatteryLife") // a private app; goals must also come while the phone sleeps
 @Composable
-fun NotificationsScreen(state: LocalState, model: AppModel) {
+fun SettingsScreen(state: LocalState, model: AppModel) {
     val context = LocalContext.current
-    TopBar(model, listOf("Notifications" to 0), 0)
+    TopBar(model, listOf("Settings" to 0), 0)
     val update by model.updates.state.collectAsStateWithLifecycle()
     val s = state.settings
     Page {
+        item { Heading("Notifications") }
         item {
             Card {
                 TOGGLES.forEachIndexed { i, t ->
