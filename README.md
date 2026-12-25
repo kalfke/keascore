@@ -63,6 +63,18 @@ node --test tests/ui/              # web app
 
 `KEASCORE_TEST_URL=http://127.0.0.1:8080` also runs the Android client against a server; it changes nothing there.
 
+### Checks before each commit
+
+```sh
+git config core.hooksPath .githooks   # once for each clone
+```
+
+Then `git commit` runs `rustfmt` and `clippy` if Rust files changed, and `ktlint` on the Kotlin files of the commit.
+A problem stops the commit. To correct the style: `cargo fmt`, and `ktlint -F <files>`.
+
+`ktlint` is one file from its [releases](https://github.com/pinterest/ktlint/releases) (2.0.0 is in use); put it in
+the `PATH`. Its settings are in `.editorconfig`.
+
 ### Build the APK
 
 ```sh

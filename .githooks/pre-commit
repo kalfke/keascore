@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Checks the style and common mistakes of the files in a commit: rustfmt and clippy for Rust,
+# ktlint for Kotlin. It changes no files. To turn it on: git config core.hooksPath .githooks
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+staged() { git diff --cached --name-only --diff-filter="$1" -z -- "${@:2}"; }
+failed=0
+
+# Also after a delete: another file can still need it.
+if [ -n "$(staged ACMRD '*.rs' Cargo.toml Cargo.lock | tr '\0' '\n')" ]; then
+    cargo fmt --check || { echo "rustfmt: run 'cargo fmt'" >&2; failed=1; }
+    cargo clippy --quiet --all-targets -- -D warnings || { echo "clippy: see above" >&2; failed=1; }
+fi
+
+mapfile -d '' -t kotlin < <(staged ACMR '*.kt' '*.kts')
+if [ "${#kotlin[@]}" -gt 0 ]; then
+    if ! command -v ktlint >/dev/null; then
+        echo "ktlint is not installed; see README.md, 'Checks before each commit'" >&2
+        failed=1
+    elif ! ktlint --log-level=error "${kotlin[@]}"; then
+        echo "ktlint: run 'ktlint -F' on these files" >&2
+        failed=1
+    fi
+fi
+
+exit "$failed"
