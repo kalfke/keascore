@@ -69,8 +69,7 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
             when (what) {
                 // The phone was off: a reminder after the start has no use.
                 What.REMINDER -> if (begin != null && begin > now) {
-                    val minutes = (begin - now + MINUTE - 1) / MINUTE
-                    Notice(e.id, "reminder", e.title, "Starts in $minutes min, at ${time(begin)}${from(s, e)}", at)
+                    reminder(s, e, begin, now, at)
                 } else {
                     null
                 }
@@ -83,6 +82,24 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
         }
         .sortedBy { it.at }
         .toList()
+
+    private fun reminder(s: LocalState, e: Event, begin: Long, now: Long, at: Long): Notice {
+        val minutes = (begin - now + MINUTE - 1) / MINUTE
+        return Notice(e.id, "reminder", e.title, "Starts in $minutes min, at ${time(begin)}${from(s, e)}", at)
+    }
+
+    /**
+     * The reminders that a longer time puts in the past, before they came. Without this, a change from 10 to
+     * 30 minutes gives no reminder for a game that starts in 20 minutes.
+     */
+    fun overdue(old: LocalState, new: LocalState, now: Long): List<Notice> {
+        if (!old.settings.reminder) return emptyList()
+        val more = (new.settings.reminderMinutes - old.settings.reminderMinutes) * MINUTE
+        return items(new)
+            .filter { it.what == What.REMINDER && it.at <= new.handledUntil && it.at + more > new.handledUntil }
+            .mapNotNull { (at, _, e) -> begin(e)?.takeIf { it > now }?.let { reminder(new, e, it, now, at) } }
+            .toList()
+    }
 
     /** Says that an event must have started by now, when nobody can confirm it. */
     fun plannedStart(s: LocalState, e: Event, at: Long): Notice? =

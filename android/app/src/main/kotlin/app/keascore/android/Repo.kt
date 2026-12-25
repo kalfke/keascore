@@ -88,7 +88,8 @@ class Repo(private val context: Context) {
             val now = System.currentTimeMillis()
             val new = old.with(answer, now).let { if (catalog != null) it.copy(catalog = catalog) else it }
             val planner = Planner()
-            val notices = planner.notices(new, answer.moments, now)
+            // The settings can also change on the web page.
+            val notices = planner.notices(new, answer.moments, now) + planner.overdue(old, new, now)
             // First save, then show: a crash between the two must not repeat all notifications.
             save(planner.remember(new, notices, now))
             show(notices)
@@ -141,7 +142,12 @@ class Repo(private val context: Context) {
     /** The server keeps the follows and settings, so that the web app has the same ones. */
     private suspend fun change(action: suspend (Api) -> Me) {
         val me = action(api ?: return)
-        lock.withLock { save(_state.value.copy(follows = me.follows, settings = me.settings)) }
+        lock.withLock {
+            val old = _state.value
+            val new = old.copy(follows = me.follows, settings = me.settings)
+            save(new)
+            show(Planner().overdue(old, new, System.currentTimeMillis()))
+        }
         sync()
     }
 

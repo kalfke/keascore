@@ -456,13 +456,16 @@ async function searchPage(q) {
 function settingsPage() {
   tabs([{ name: "Notifications", href: "#/settings", on: true }, { name: "Sources", href: "#/sources" }]);
   const save = (change) => run(async () => setMe(await api("settings", change)));
-  const minutes = h("select", { "aria-label": "Minutes before the start", onchange: (ev) => save({ reminder_minutes: +ev.target.value }) },
-    [5, 10, 15, 30, 60, 120].map((m) => h("option", { value: m, selected: m === state.settings.reminder_minutes }, m < 60 ? `${m} min` : `${m / 60} h`)));
+  const minutes = h("select", { "aria-label": "Minutes before the start", disabled: !state.settings.reminder, onchange: (ev) => save({ reminder_minutes: +ev.target.value }) },
+    [5, 10, 15, 30, 60, 120].map((m) => h("option", { value: m, selected: m === state.settings.reminder_minutes }, m % 60 ? `${m} min` : `${m / 60} h`)));
   return [
     h("p", { className: "dim" }, "These switches are for the notifications of the Android app. They apply to each favorite with its bell on."),
     h("section", { className: "card" }, SETTINGS.map(([key, name, text]) =>
       h("label", { className: "set" }, h("div", { className: "grow" }, name, h("small", {}, text)), key === "reminder" && minutes,
-        h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.settings[key], onchange: (ev) => save({ [key]: ev.target.checked }) })))),
+        h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.settings[key], onchange: (ev) => {
+          if (key === "reminder") minutes.disabled = !ev.target.checked;
+          save({ [key]: ev.target.checked });
+        } })))),
     h("p", {}, h("a", { className: "chip", href: "/keascore.apk" }, "Download the Android app")),
   ];
 }

@@ -26,10 +26,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -650,8 +654,11 @@ private fun LazyListScope.stats(e: Event, d: Details) {
 
 private class Toggle(val name: String, val text: String, val get: (Settings) -> Boolean, val set: (Settings, Boolean) -> Settings)
 
+private val REMINDER =
+    Toggle("Before the start", "A reminder before each game, race or round", { it.reminder }, { s, on -> s.copy(reminder = on) })
+
 private val TOGGLES = listOf(
-    Toggle("Before the start", "A reminder before each game, race or round", { it.reminder }, { s, on -> s.copy(reminder = on) }),
+    REMINDER,
     Toggle("Start", "Game, race or golf round started", { it.start }, { s, on -> s.copy(start = on) }),
     Toggle("Goals and points", "Not for basketball: there are too many", { it.score }, { s, on -> s.copy(score = on) }),
     Toggle("Half-time and periods", "End of a half, quarter, set or golf round", { it.period }, { s, on -> s.copy(period = on) }),
@@ -662,6 +669,34 @@ private val TOGGLES = listOf(
     Toggle("Qualifying", "Also send the notifications above for qualifying", { it.qualifying }, { s, on -> s.copy(qualifying = on) }),
     Toggle("Practice", "Also send the notifications above for practice", { it.practice }, { s, on -> s.copy(practice = on) }),
 )
+
+/** "30 min ▾": how long before the start the reminder comes. Without the reminder, it has no use. */
+@Composable
+private fun ReminderTime(minutes: Int, enabled: Boolean, pick: (Int) -> Unit) = Box {
+    var open by remember { mutableStateOf(false) }
+    val name = { m: Int -> if (m % 60 != 0) "$m min" else "${m / 60} h" }
+    Text(
+        "${name(minutes)} ▾",
+        Modifier.clip(CircleShape).background(Kea.colors.chip)
+            .clickable(enabled, onClickLabel = "Change the time of the reminder", role = Role.DropdownList) { open = true }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        color = if (enabled) Kea.colors.text else Kea.colors.dim,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+    )
+    DropdownMenu(open, { open = false }) {
+        listOf(5, 10, 15, 30, 60, 120).forEach { m ->
+            DropdownMenuItem(
+                { Text("${name(m)} before the start", color = if (m == minutes) Kea.colors.accent else Kea.colors.text) },
+                {
+                    open = false
+                    pick(m)
+                },
+            )
+        }
+    }
+}
 
 @SuppressLint("BatteryLife") // a private app; goals must also come while the phone sleeps
 @Composable
@@ -681,15 +716,12 @@ fun SettingsScreen(state: LocalState, model: AppModel) {
                             Text(t.name, color = Kea.colors.text)
                             Text(t.text, color = Kea.colors.dim, fontSize = 13.sp)
                         }
+                        // The time is only for this reminder, so it is in its row.
+                        if (t === REMINDER) ReminderTime(s.reminderMinutes, s.reminder) { model.settings(s.copy(reminderMinutes = it)) }
                         Switch(t.get(s), { on -> model.settings(t.set(s, on)) })
                     }
                 }
             }
-        }
-        item { Heading("Reminder: minutes before the start") }
-        item {
-            val minutes = listOf(5, 10, 15, 30, 60, 120)
-            Chips(minutes.map { "$it" to (it == s.reminderMinutes) }) { model.settings(s.copy(reminderMinutes = minutes[it])) }
         }
         item { Heading("This phone") }
         item {

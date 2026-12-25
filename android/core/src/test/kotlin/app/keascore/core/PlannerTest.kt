@@ -61,6 +61,27 @@ class PlannerTest {
     }
 
     @Test
+    fun `a longer time gives the reminder that would be lost`() {
+        val now = t0 - 20 * MINUTE
+        val with = { minutes: Int, on: Boolean -> state(game, settings = Settings(reminder = on, reminderMinutes = minutes)).copy(handledUntil = now) }
+        val overdue = { from: Int, to: Int -> planner.overdue(with(from, true), with(to, true), now) }
+        val n = overdue(10, 30).single()
+        assertEquals("reminder", n.kind)
+        assertTrue(n.text, n.text.startsWith("Starts in 20 min"))
+        assertTrue("it came already", overdue(30, 60).isEmpty())
+        assertTrue("it still comes", overdue(5, 10).isEmpty())
+        assertTrue(overdue(30, 10).isEmpty())
+        assertTrue(overdue(10, 10).isEmpty())
+        assertTrue(planner.overdue(with(10, true), with(30, false), now).isEmpty())
+        assertTrue(planner.overdue(with(10, false), with(30, true), now).isEmpty())
+        assertTrue("it started", planner.overdue(with(10, true), with(30, true), t0).isEmpty())
+        // The alarm did not come yet, so it will give this reminder itself.
+        val late = with(30, true).copy(handledUntil = t0 - 31 * MINUTE)
+        assertTrue(planner.overdue(with(10, true), late, now).isEmpty())
+        assertEquals(1, planner.due(late, now).size)
+    }
+
+    @Test
     fun `a reminder says the league`() {
         val s = state(race.copy(name = "Stage 1", group = "")).copy(catalog = Catalog(leagues = listOf(League("cal/fe", name = "Dakar Rally"))))
         assertTrue(planner.due(s, t0 - 30 * MINUTE).single().text.endsWith(" · Dakar Rally"))

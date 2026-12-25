@@ -288,8 +288,15 @@ test("a switch of the settings changes only itself", async () => {
   await open("#/settings");
   const input = page.main.all().find((n) => n.tag === "input");
   input.listeners.change({ target: { checked: false } });
+  const minutes = page.main.all().find((n) => n.tag === "select");
+  assert.equal(minutes.disabled, true, "without the reminder, its time has no use");
   await settle();
   assert.deepEqual(sent.at(-1), { reminder: false });
+  input.listeners.change({ target: { checked: true } });
+  assert.equal(minutes.disabled, false);
+  minutes.listeners.change({ target: { value: "60" } });
+  await settle();
+  assert.deepEqual(sent.at(-1), { reminder_minutes: 60 });
 });
 
 test("no download button without a published app", () => {
