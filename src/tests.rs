@@ -517,12 +517,14 @@ async fn college_football_is_read_by_week() {
         let events = match url {
             u if u.contains("week=6&") => vec![g("1", start), g("2", start + 2 * day)],
             u if u.contains("week=7&") => vec![],
+            // The bowls start before the last game of the season.
+            u if u.contains("seasontype=3&") => vec![g("3", start + day), g("4", start + 30 * day)],
             _ => return (404, vec![]),
         };
         (200, json!({"events": events}).to_string().into_bytes())
     })
     .await;
-    for (id, days) in [("espn:gone", 1), ("espn:next", 8)] {
+    for (id, days) in [("espn:gone", 1), ("espn:next", 40)] {
         let mut e = game(
             id,
             ("football/college-football:5", ""),
@@ -534,7 +536,7 @@ async fn college_football_is_read_by_week() {
         s.put(e).await;
     }
     let l = crate::catalog::league("football/college-football").unwrap();
-    let weeks = [6, 7].map(|n| format!("2026&seasontype=2&week={n}"));
+    let weeks = ["2&week=6", "2&week=7", "3"].map(|n| format!("2026&seasontype={n}"));
     s.state.sched.load_weeks(&l, &weeks).await.unwrap();
     for (id, want) in [
         ("espn:1", Status::Scheduled),

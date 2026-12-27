@@ -460,7 +460,7 @@ fn signed(n: &str) -> String {
 
 fn sportscore_tables(l: &League, v: &[Value]) -> Vec<Table> {
     let groups = v.iter().flat_map(|v| list(v, "/tables"));
-    groups
+    let mut out: Vec<Table> = groups
         // Basketball also has the tables of cups and of the games before the season.
         .filter(|t| {
             let g = text(t, "/group").to_lowercase();
@@ -483,8 +483,14 @@ fn sportscore_tables(l: &League, v: &[Value]) -> Vec<Table> {
                     vec![of("w"), of("l"), of("win_pct"), of("games_back")]
                 };
                 Row {
-                    color: super::details::color(&of("promo_color")),
-                    zone: of("promo_name"),
+                    // "Upgrade Play-offs：Semi-finals"
+                    zone: of("promo_name")
+                        .replace("Upgrade Team", "Promotion")
+                        .replace("Upgrade", "Promotion")
+                        .split('：')
+                        .next()
+                        .unwrap_or_default()
+                        .into(),
                     ..row(of("team"), values)
                 }
             });
@@ -500,7 +506,9 @@ fn sportscore_tables(l: &League, v: &[Value]) -> Vec<Table> {
             )
         })
         .filter(|t| !t.rows.is_empty())
-        .collect()
+        .collect();
+    super::details::colors_by_name(&mut out);
+    out
 }
 
 /// Rows in the order of the answer, in one table for each group.
@@ -1200,6 +1208,50 @@ mod tests {
                 (Status::Scheduled, ("", "")),
                 (Status::Live, ("1", "1")),
                 (Status::Finished, ("2", "1")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_zones_of_a_backup_have_our_colours() {
+        let zones = |names: &[&str]| -> Vec<(String, String)> {
+            let rows: Vec<_> = names
+                .iter()
+                .map(|n| json!({"team": "T", "promo_name": n, "promo_color": "#fa8072"}))
+                .collect();
+            let v = [json!({"tables": [{"group": "", "rows": rows}]})];
+            let t = sportscore_tables(&l("soccer/ger.1"), &v).remove(0);
+            t.rows.into_iter().map(|r| (r.zone, r.color)).collect()
+        };
+        let is = |z: &str, c: &str| (z.to_owned(), c.to_owned());
+        assert_eq!(
+            zones(&[
+                "Champions League league stage",
+                "Europa League league stage",
+                "UEFA ECL Qualification",
+                "",
+                "Relegation Playoffs",
+                "Relegation"
+            ]),
+            [
+                is("Champions League league stage", "#1FA463"),
+                is("Europa League league stage", "#2F7DF6"),
+                is("UEFA ECL Qualification", "#9B5DE5"),
+                is("", ""),
+                is("Relegation Playoffs", "#F59E0B"),
+                is("Relegation", "#D9303E"),
+            ]
+        );
+        assert_eq!(
+            zones(&[
+                "Upgrade Team",
+                "Upgrade Play-offs：Simi-finals",
+                "Upgrade Play-offs：Quarter-finals"
+            ]),
+            [
+                is("Promotion", "#1FA463"),
+                is("Promotion Play-offs", "#2F7DF6"),
+                is("Promotion Play-offs", "#2F7DF6")
             ]
         );
     }

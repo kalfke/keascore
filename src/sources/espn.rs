@@ -19,8 +19,8 @@ pub const LIMIT: usize = 1000;
 const BASE: &str = "https://site.api.espn.com/apis/site/v2/sports";
 
 /// ESPN ignores the month for college football, and sends the week of today. So this league is read
-/// by week: the `dates` from last week to 2 months from now. The season has 15 weeks, and the
-/// second one starts on the day after Labor Day.
+/// by week: the `dates` from last week to 2 months from now. The season has 15 weeks, or 16
+/// after an early Labor Day. The second one starts on the day after Labor Day.
 pub fn college_weeks(today: Date) -> Vec<String> {
     let year = if today.month() <= 5 {
         today.year() - 1
@@ -32,7 +32,7 @@ pub fn college_weeks(today: Date) -> Vec<String> {
     let to_monday = (8 - first.weekday().to_monday_one_offset()) % 7;
     let labor_day = first + i32::from(to_monday).days();
     let mut out = Vec::new();
-    for week in 1..=15_i32 {
+    for week in 1..=16_i32 {
         let end = labor_day + (7 * week - 6).days();
         let start = end - (if week == 1 { 17 } else { 7_i32 }).days();
         if end > from && start < to {
@@ -785,10 +785,15 @@ mod tests {
         let october = weeks(2026, 10, 19);
         assert_eq!(october[0], "2026&seasontype=2&week=6");
         assert_eq!(october.last().unwrap(), "2026&seasontype=3");
-        assert_eq!(october.len(), 11);
+        assert_eq!(october.len(), 12);
         assert_eq!(weeks(2026, 7, 1), [first]);
         assert_eq!(weeks(2026, 9, 14)[0], first);
-        assert_eq!(weeks(2026, 12, 20), [last, "2026&seasontype=3"]);
+        assert_eq!(
+            weeks(2026, 12, 20),
+            [last, "2026&seasontype=2&week=16", "2026&seasontype=3"]
+        );
+        // The game of the Army and the Navy on December 13
+        assert!(weeks(2025, 12, 10).contains(&"2025&seasontype=2&week=16".to_owned()));
         assert_eq!(weeks(2027, 1, 26), ["2026&seasontype=3"]);
         assert!(weeks(2027, 3, 1).is_empty() && weeks(2027, 5, 31).is_empty());
         // September 1 is a Monday.

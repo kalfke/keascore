@@ -610,16 +610,19 @@ impl Scheduler {
 
     /// The answer of a week has all games from its first one to its last one.
     pub(crate) async fn load_weeks(&self, l: &League, weeks: &[String]) -> Result<()> {
+        let mut all = Vec::new();
+        let mut times = Vec::new();
         for dates in weeks {
             let root = self.fetch.json(&espn::scoreboard_url(l.id, dates)).await?;
             let events = espn::events(l, &root);
             let starts = || events.iter().map(|e| e.start);
-            if let (Some(first), Some(last)) = (starts().min(), starts().max()) {
-                let same = |e: &Event| (first..=last).contains(&e.start);
-                self.remove_missing(l, same, &events).await?;
-            }
-            self.save_calendar(events).await?;
+            times.extend(starts().min().zip(starts().max()));
+            self.save_calendar(events.clone()).await?;
+            all.extend(events);
         }
+        // Only now: the last game of the season can be after the first one of the next list.
+        let same = |e: &Event| times.iter().any(|(a, b)| (*a..=*b).contains(&e.start));
+        self.remove_missing(l, same, &all).await?;
         Ok(())
     }
 

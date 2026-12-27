@@ -210,6 +210,27 @@ pub fn standings(league: &crate::catalog::League, root: &Value) -> Vec<Table> {
 const FIRST: &str = "#81D6AC";
 const SECOND: &str = "#B5E7CE";
 
+/// For a source with other colours: the name says what a zone is.
+pub fn colors_by_name(tables: &mut [Table]) {
+    for t in &mut *tables {
+        let is_down = |r: &Row| r.zone.to_lowercase().contains("relegation");
+        let best = t.rows.iter().find(|r| !r.zone.is_empty() && !is_down(r));
+        let best = best.map(|r| r.zone.clone());
+        for r in t.rows.iter_mut().filter(|r| !r.zone.is_empty()) {
+            r.color = if is_down(r) {
+                let is_playoff = r.zone.to_lowercase().contains("play");
+                if is_playoff { "#FEB4B5" } else { "#FF7F84" }
+            } else if best.as_ref() == Some(&r.zone) {
+                FIRST
+            } else {
+                SECOND
+            }
+            .into();
+        }
+    }
+    clear_colors(tables);
+}
+
 /// ESPN's two greens look the same, and the Europa League and the Conference League can share one
 /// grey. Here, each zone has its own colour, the same one in all tables of the league.
 fn clear_colors(tables: &mut [Table]) {
@@ -375,7 +396,7 @@ fn games_behind(t: &mut Table) {
 }
 
 /// `##B5E7CE` is also in ESPN's data.
-pub fn color(c: &str) -> String {
+fn color(c: &str) -> String {
     let c = c.trim_start_matches('#');
     if c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) {
         format!("#{c}")
