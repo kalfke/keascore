@@ -187,11 +187,13 @@ data class League(
     val source: String = "",
     val standings: Boolean = false,
     val stats: Boolean = false,
+    val playoffs: Boolean = false,
 ) {
     /** The tabs of the page of this competition. */
     val tabs get() = LeagueTab.entries.filter {
         when (it) {
             LeagueTab.STANDINGS -> standings
+            LeagueTab.PLAYOFFS -> playoffs
             LeagueTab.STATS -> stats
             else -> true
         }
@@ -202,8 +204,25 @@ enum class LeagueTab(val title: String) {
     MATCHES("Matches"),
     RESULTS("Results"),
     STANDINGS("Standings"),
+    PLAYOFFS("Playoffs"),
     STATS("Statistics"),
 }
+
+/** Games of the same 2 teams. A game without an id has no page. */
+@Serializable
+data class Series(
+    val home: Side = Side(),
+    val away: Side = Side(),
+    val wins: List<Int> = listOf(0, 0),
+    val note: String = "",
+    val games: List<Event> = emptyList(),
+)
+
+@Serializable
+data class Round(val name: String = "", val series: List<Series> = emptyList())
+
+@Serializable
+data class PlayoffsAnswer(val year: Int = 0, val rounds: List<Round> = emptyList())
 
 /** The best players of the season in one subject, for example goals. */
 @Serializable
@@ -274,10 +293,16 @@ data class TableRow(
     val name: String = "",
     val logo: String = "",
     val values: List<String> = emptyList(),
+    /** The colour of the place, "#RRGGBB" or empty, and what it says: "Relegation" */
+    val color: String = "",
+    val zone: String = "",
 )
 
 @Serializable
-data class Table(val name: String = "", val columns: List<String> = emptyList(), val rows: List<TableRow> = emptyList())
+data class Table(val name: String = "", val columns: List<String> = emptyList(), val rows: List<TableRow> = emptyList()) {
+    /** What the colours of the places say, in the order of the table. */
+    val zones get() = rows.filter { it.zone.isNotEmpty() && it.color.isNotEmpty() }.associate { it.zone to it.color }
+}
 
 @Serializable
 data class LeagueAnswer(val events: List<Event> = emptyList(), val tables: List<Table> = emptyList(), val source: String = "")
@@ -292,7 +317,43 @@ data class Team(
 )
 
 @Serializable
-data class TeamAnswer(val team: Team, val events: List<Event> = emptyList())
+data class TeamAnswer(
+    val team: Team,
+    val events: List<Event> = emptyList(),
+    /** The competitions of the team */
+    val leagues: List<String> = emptyList(),
+    val standings: Boolean = false,
+    val stats: Boolean = false,
+) {
+    val tabs get() = teamTabs(standings, stats)
+}
+
+/** The tabs of the page of a team. The ones of a player have no statistics. */
+fun teamTabs(standings: Boolean, stats: Boolean) = League("", standings = standings, stats = stats).tabs
+
+@Serializable
+data class TeamTable(val league: String = "", val tables: List<Table> = emptyList(), val source: String = "")
+
+@Serializable
+data class TeamTablesAnswer(val leagues: List<TeamTable> = emptyList())
+
+@Serializable
+data class Fact(val name: String = "", val value: String = "")
+
+@Serializable
+data class FactGroup(val name: String = "", val rows: List<Fact> = emptyList())
+
+@Serializable
+data class TeamStatsAnswer(val league: String = "", val groups: List<FactGroup> = emptyList(), val leaders: List<Leaders> = emptyList())
 
 @Serializable
 data class SearchAnswer(val leagues: List<League> = emptyList(), val teams: List<Team> = emptyList())
+
+/** "Premier League · 2026-27 English Premier League" says it two times. */
+fun tableName(league: String, table: String) = if (table.isEmpty()) {
+    league
+} else if (league in table) {
+    table
+} else {
+    "$league · $table"
+}

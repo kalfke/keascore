@@ -434,6 +434,7 @@ fn row(name: String, values: Vec<String>) -> Row {
         logo: String::new(),
         values,
         color: String::new(),
+        zone: String::new(),
     }
 }
 
@@ -480,7 +481,11 @@ fn sportscore_tables(l: &League, v: &[Value]) -> Vec<Table> {
                 } else {
                     vec![of("w"), of("l"), of("win_pct"), of("games_back")]
                 };
-                row(of("team"), values)
+                Row {
+                    color: super::details::color(&of("promo_color")),
+                    zone: of("promo_name"),
+                    ..row(of("team"), values)
+                }
             });
             let name = text(t, "/group");
             table(

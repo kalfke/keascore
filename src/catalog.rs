@@ -443,6 +443,7 @@ pub struct LeagueInfo {
     pub standings: bool,
     /// The best players of the season
     pub stats: bool,
+    pub playoffs: bool,
 }
 
 impl League {
@@ -462,6 +463,7 @@ impl League {
             },
             standings: self.source == Source::Espn
                 && !matches!(self.sport, "golf" | "tennis" | "mma"),
+            playoffs: crate::sources::season::has_playoffs(self.id),
             stats: self.source == Source::Espn
                 && (self.id == "golf/pga"
                     || matches!(

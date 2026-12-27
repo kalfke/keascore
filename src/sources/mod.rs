@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod details;
 pub mod espn;
 pub mod motogp;
+pub mod season;
 pub mod sportsdb;
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};

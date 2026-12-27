@@ -271,7 +271,7 @@ private val WHEN = 64.dp
 fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null, divider: Boolean = true, onClick: () -> Unit) {
     val (top, low) = whenLines(e, withDay)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().clickable(e.id.isNotEmpty(), onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.width(WHEN), horizontalAlignment = Alignment.CenterHorizontally) {

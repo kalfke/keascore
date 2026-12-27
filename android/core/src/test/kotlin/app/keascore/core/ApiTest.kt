@@ -72,6 +72,27 @@ class ApiTest {
     }
 
     @Test
+    fun `playoffs and the tabs of a team`() = runBlocking {
+        answer("""{"year":2026,"rounds":[{"name":"Finals","series":[{"home":{"id":"1","name":"A"},"away":{"id":"2","name":"B"},"wins":[4,1],"note":"A wins series 4-1","games":[{"id":""}]}]}]}""")
+        val series = api.playoffs("basketball/nba").rounds[0].series[0]
+        assertEquals(listOf(4, 1) to "", series.wins to series.games[0].id)
+        assertTrue(LeagueTab.PLAYOFFS in League("basketball/nba", playoffs = true).tabs)
+        answer("""{"team":{"id":"soccer:363"},"events":[],"leagues":["soccer/eng.1"],"standings":true,"stats":false}""")
+        val team = api.team("soccer:363")
+        assertEquals(listOf("soccer/eng.1"), team.leagues)
+        assertEquals(listOf(LeagueTab.MATCHES, LeagueTab.RESULTS, LeagueTab.STANDINGS), team.tabs)
+        answer("""{"leagues":[{"league":"soccer/eng.1","tables":[{"name":"T","columns":[],"rows":[{"color":"#81D6AC","zone":"Champions League"},{"color":"","zone":"x"},{"color":"#FF7F84","zone":"Relegation"}]}]}]}""")
+        assertEquals(mapOf("Champions League" to "#81D6AC", "Relegation" to "#FF7F84"), api.teamTables("soccer:363").leagues[0].tables[0].zones)
+        answer("""{"league":"soccer/eng.1","groups":[{"name":"Season","rows":[{"name":"Points","value":"23"}]}],"leaders":[]}""")
+        assertEquals("23", api.teamStats("soccer:363").groups[0].rows[0].value)
+        repeat(3) { server.takeRequest() }
+        assertEquals("/scores/api/v1/team/stats?id=soccer%3A363", server.takeRequest().path?.replace("soccer:363", "soccer%3A363"))
+        assertEquals("NBA · East", tableName("NBA", "East"))
+        assertEquals("2026-27 English Premier League", tableName("Premier League", "2026-27 English Premier League"))
+        assertEquals("NBA", tableName("NBA", ""))
+    }
+
+    @Test
     fun `days, events, teams and searches`() = runBlocking {
         answer("""{"events":[{"id":"espn:1"}],"live":{"soccer":2}}""")
         assertEquals(2, api.day(1, 2, "2026-12-25").live["soccer"])

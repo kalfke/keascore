@@ -1,5 +1,5 @@
 import {
-  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, when,
+  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, tableName, when,
 } from "./view.js";
 
 const PATHS = {
@@ -167,7 +167,8 @@ function eventRow(e, withDay, withBell) {
     const top = leaders(e);
     body = [h("div", { className: "side" }, h("span", {}, t.main)), t.sub && h("div", { className: "lead" }, t.sub), top && h("div", { className: "lead" }, top)];
   }
-  return h("a", { className: "row", href: link("event", e.id) }, time, h("div", { className: "grow" }, body),
+  // An old playoff game has no page.
+  return h(e.id ? "a" : "div", { className: "row", href: e.id && link("event", e.id) }, time, h("div", { className: "grow" }, body),
     withBell && bell(e.home && e.away ? `${e.home.name} - ${e.away.name}` : e.name, notifies(e, state.follows, state.settings), () => bellChange(e, state.follows, state.settings)));
 }
 
@@ -358,19 +359,35 @@ async function eventPage(id) {
   return out;
 }
 
-function split(events, most = 0) {
-  const past = events.filter((e) => ["finished", "cancelled", "postponed"].includes(e.status)).reverse().slice(0, most || 20);
-  const next = events.filter((e) => ["live", "scheduled"].includes(e.status)).slice(0, most || 40);
-  return { past, next };
+const isOpen = (e) => ["live", "scheduled"].includes(e.status);
+
+/** What a tab needs, only when it shows: the source needs some seconds. Undefined: not here yet. */
+const kept = new Map();
+function later(path, here) {
+  const k = kept.get(path) ?? { at: 0 };
+  kept.set(path, k);
+  if (!k.busy && Date.now() - k.at > 60_000) {
+    k.busy = true;
+    const page = location.hash;
+    const mine = () => location.hash === page && kept.get(path) === k && here();
+    api(path).then((data) => {
+      Object.assign(k, { data, at: Date.now(), busy: false });
+      if (mine()) show();
+    }, (e) => {
+      k.busy = false;
+      if (mine() && !k.data) (main.replaceChildren(), showError(e));
+    });
+  }
+  return k.data;
 }
 
-const comp = { id: "", tab: "matches", leaders: null, asked: false };
+const comp = { id: "", tab: "matches" };
 
-/** One tab for each subject. The statistics are asked for only in their tab: the source needs some seconds. */
+/** One tab for each subject. */
 async function leaguePage(id) {
-  if (comp.id !== id) Object.assign(comp, { id, tab: "matches", leaders: null, asked: false });
+  if (comp.id !== id) Object.assign(comp, { id, tab: "matches" });
   const l = league(id);
-  const list = [["matches", "Matches"], ["results", "Results"], l.standings && ["standings", "Standings"], l.stats && ["stats", "Statistics"]].filter(Boolean);
+  const list = [["matches", "Matches"], ["results", "Results"], l.standings && ["standings", "Standings"], l.playoffs && ["playoffs", "Playoffs"], l.stats && ["stats", "Statistics"]].filter(Boolean);
   tabs(list.map(([tab, name]) => ({ name, on: comp.tab === tab, go: () => ((comp.tab = tab), show()) })));
   const data = await api(`league?id=${encodeURIComponent(id)}`);
   return [h("section", { className: "card" }, leagueHead(id)), leagueTab[comp.tab](id, data)];
@@ -387,54 +404,102 @@ function byDay(events) {
 
 const leagueTab = {
   matches: (_, { events }) => {
-    const next = split(events, 100).next;
+    const next = events.filter(isOpen).slice(0, 100);
     return next.length ? byDay(next) : empty("No matches in the calendar now.");
   },
   results: (_, { events }) => {
-    const past = split(events, 100).past;
+    const past = events.filter((e) => !isOpen(e)).reverse().slice(0, 100);
     return past.length ? byDay(past) : empty("No results now.");
   },
   standings: (_, { tables, source }) => {
     if (tables.length) credits.add(source);
-    const mine = ids();
-    return tables.length ? tables.map((t) => [h("h2", {}, t.name), h("section", { className: "card scroll" }, h("table", {},
-      h("tr", {}, h("th", {}, "#"), h("th"), t.columns.map((c) => h("th", {}, c))),
-      t.rows.map((r, i) => h("tr", { className: mine.has(r.id) ? "me" : "" }, h("td", {}, String(i + 1)), h("td", {}, h(r.id ? "a" : "span", { className: "who", href: r.id && link("team", r.id) }, logo(r.logo, r.name, 20), r.name)), r.values.map((v) => h("td", {}, v))))))]) : empty("No standings now.");
+    return tables.length ? tables.map((t) => standing(t)) : empty("No standings now.");
+  },
+  playoffs: (id) => {
+    const d = later(`playoffs?id=${encodeURIComponent(id)}`, () => comp.id === id && comp.tab === "playoffs");
+    if (!d) return empty("Loading…");
+    return d.rounds.length ? [h("h2", {}, `Playoffs ${d.year}`), d.rounds.map((r) => [h("h3", { className: "phase" }, r.name), r.series.map((x) => series(r, x))])] : empty("No playoffs now.");
   },
   stats: (id) => {
-    if (!comp.leaders) {
-      if (!comp.asked) {
-        comp.asked = true;
-        const here = () => comp.id === id && comp.tab === "stats" && location.hash === link("league", id);
-        api(`leaders?id=${encodeURIComponent(id)}`).then((d) => {
-          if (comp.id !== id) return;
-          Object.assign(comp, { leaders: d.leaders, source: d.source });
-          if (here()) show();
-        }, (e) => {
-          if (comp.id === id) comp.asked = false;
-          if (here()) (main.replaceChildren(), showError(e));
-        });
-      }
-      return empty("Loading…");
-    }
-    credits.add(comp.source);
-    return comp.leaders.length ? comp.leaders.map((c) => [h("h2", {}, c.name), h("section", { className: "card" }, h("table", {},
-      c.rows.map((r, i) => h("tr", {}, h("td", {}, String(i + 1)),
-        h("td", {}, h(r.id ? "a" : "span", { href: r.id && link("team", r.id), className: "who" }, logo(r.logo, r.team || r.name, 24), h("span", {}, r.name, r.team && h("small", { className: "sub" }, r.team)))),
-        h("td", {}, h("b", {}, r.value))))))]) : empty("No statistics now.");
+    const d = later(`leaders?id=${encodeURIComponent(id)}`, () => comp.id === id && comp.tab === "stats");
+    if (!d) return empty("Loading…");
+    credits.add(d.source);
+    return d.leaders.length ? d.leaders.map(best) : empty("No statistics now.");
   },
 };
 
+/** A table with the colour of each place, for example for the relegation, and what the colours say. */
+function standing(t, team) {
+  const mine = ids();
+  if (team) mine.add(team);
+  const mark = (color) => {
+    const i = h("i", { className: "zone" });
+    if (color) i.style.background = color;
+    return i;
+  };
+  const zones = new Map(t.rows.filter((r) => r.zone && r.color).map((r) => [r.zone, r.color]));
+  return [h("h2", {}, t.name), h("section", { className: "card scroll" }, h("table", {},
+    h("tr", {}, h("th", {}, "#"), h("th"), t.columns.map((c) => h("th", {}, c))),
+    t.rows.map((r, i) => h("tr", { className: mine.has(r.id) ? "me" : "", title: r.zone }, h("td", { className: "place" }, mark(r.color), String(i + 1)),
+      h("td", {}, h(r.id ? "a" : "span", { className: "who", href: r.id && link("team", r.id) }, logo(r.logo, r.name, 20), r.name)), r.values.map((v) => h("td", {}, v))))),
+  zones.size > 0 && h("div", { className: "zones" }, [...zones].map(([name, color]) => h("span", {}, mark(color), name))))];
+}
+
+/** A list of the best players. */
+const best = (c) => [h("h2", {}, c.name), h("section", { className: "card" }, h("table", {},
+  c.rows.map((r, i) => h("tr", {}, h("td", {}, String(i + 1)),
+    h("td", {}, h(r.id ? "a" : "span", { href: r.id && link("team", r.id), className: "who" }, r.logo && logo(r.logo, r.team || r.name, 24), h("span", {}, r.name, r.team && h("small", { className: "sub" }, r.team)))),
+    h("td", {}, h("b", {}, r.value))))))];
+
+const opened = new Set();
+
+/** The 2 teams with their games won. A click shows the games. */
+function series(round, s) {
+  if (s.games.length === 1) return h("section", { className: "card" }, eventRow(s.games[0], true));
+  for (const g of s.games) credits.add(g.source);
+  const key = `${round.name} ${s.home.id} ${s.away.id}`;
+  const over = /\bwins?\b/.test(s.note);
+  const side = (t, n, other) => h("div", { className: `side${over && n < other ? " lost" : ""}` }, logo(t.logo, t.name, 20), h("span", {}, t.name), h("b", {}, String(n)));
+  return h("details", { className: "card series", open: opened.has(key), ontoggle: (ev) => (ev.target.open ? opened.add(key) : opened.delete(key)) },
+    h("summary", {}, side(s.home, s.wins[0], s.wins[1]), side(s.away, s.wins[1], s.wins[0]), h("div", { className: "lead" }, s.note || `${s.games.length} games`)),
+    s.games.map((g) => eventRow(g, true)));
+}
+
+const squad = { id: "", tab: "matches" };
+
 async function teamPage(id) {
-  const { team, events } = await api(`team?id=${encodeURIComponent(id)}`);
-  const { past, next } = split(events);
-  tabs([{ name: state.sports.find((s) => s.id === team.sport)?.name ?? "Team", on: true }]);
+  if (squad.id !== id) Object.assign(squad, { id, tab: "matches" });
+  const { team, events, leagues = [], standings, stats } = await api(`team?id=${encodeURIComponent(id)}`);
+  const list = [["matches", "Matches"], ["results", "Results"], standings && ["standings", "Standings"], stats && ["stats", "Statistics"]].filter(Boolean);
+  tabs(list.map(([tab, name]) => ({ name, on: squad.tab === tab, go: () => ((squad.tab = tab), show()) })));
+  const here = (tab) => () => squad.id === id && squad.tab === tab;
+  const content = {
+    matches: () => {
+      const next = events.filter(isOpen).slice(0, 40);
+      return next.length ? groups(next, true) : empty("No matches in the calendar for this team now.");
+    },
+    results: () => {
+      const past = events.filter((e) => !isOpen(e)).reverse().slice(0, 40);
+      return past.length ? groups(past, true) : empty("No results now.");
+    },
+    standings: () => {
+      const d = later(`team/tables?id=${encodeURIComponent(id)}`, here("standings"));
+      if (!d) return empty("Loading…");
+      return d.leagues.length ? d.leagues.map((l) => (credits.add(l.source), l.tables.map((t) => standing({ ...t, name: tableName(league(l.league).name, t.name) }, id)))) : empty("No standings now.");
+    },
+    stats: () => {
+      const d = later(`team/stats?id=${encodeURIComponent(id)}`, here("stats"));
+      if (!d) return empty("Loading…");
+      if (!d.groups.length && !d.leaders.length) return empty("No statistics now.");
+      return [h("p", { className: "dim" }, league(d.league).name),
+        d.groups.map((g) => [h("h2", {}, g.name), h("section", { className: "card" }, g.rows.map((r) => h("div", { className: "set fact" }, h("span", { className: "grow" }, r.name), h("b", {}, r.value))))]), d.leaders.map(best)];
+    },
+  };
   return [
     h("section", { className: "card league" }, logo(team.logo, team.name, 48), h("h1", { className: "grow" }, team.name),
       marks("team", id, team.name)),
-    next.length > 0 && [h("h2", {}, "Next"), ...groups(next, true)],
-    past.length > 0 && [h("h2", {}, "Results"), ...groups(past, true)],
-    !events.length && empty("No matches in the calendar for this team now."),
+    leagues.length > 0 && h("div", { className: "chips", role: "group", "aria-label": "Competitions" }, leagues.map((l) => h("a", { className: "chip", href: link("league", l) }, leagueLogo(league(l), 18, icon(league(l).sport)), league(l).name))),
+    content[squad.tab](),
   ];
 }
 
@@ -505,6 +570,7 @@ async function show() {
       setMe(me);
     }
     credits.clear();
+    if (shown !== location.hash) kept.clear();
     const content = await (pages[page] ?? favoritesPage)(id);
     if (mine !== turn) return; // a newer page is on its way
     main.replaceChildren(...[content, credit()].flat(Infinity).filter(Boolean));
@@ -531,7 +597,7 @@ $("search").addEventListener("submit", (ev) => {
 addEventListener("hashchange", show);
 const refresh = () => {
   const page = location.hash.replace(/^#\/?/, "").split("/")[0];
-  if (!document.hidden && ["", "favorites", "matches", "event"].includes(page)) show();
+  if (!document.hidden && ["", "favorites", "matches", "event", "league", "team"].includes(page)) show();
 };
 setInterval(refresh, 30_000);
 document.addEventListener("visibilitychange", refresh);

@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 use crate::{
     AppState, audit,
     catalog::{self, League},
-    clock::{self, DAY, MINUTE},
+    clock::{self, DAY, HOUR, MINUTE},
     db,
     error::{ApiError, ApiResult},
     model::{Event, Follow, Settings, Status, Team},
     sources::{
         backup::{self, Backup, Known},
-        details as espn_details, espn,
+        details::{self as espn_details, Table},
+        espn, season,
     },
 };
 
@@ -29,7 +30,10 @@ pub fn routes() -> Router<AppState> {
         .route("/leagues", get(leagues))
         .route("/league", get(league))
         .route("/leaders", get(leaders))
+        .route("/playoffs", get(playoffs))
         .route("/team", get(team))
+        .route("/team/tables", get(team_tables))
+        .route("/team/stats", get(team_stats))
         .route("/search", get(search))
         .route("/me", get(me))
         .route("/follow", put(follow))
@@ -61,10 +65,17 @@ fn on_day(e: &Event, q: &DayQuery) -> bool {
 
 async fn day(State(st): State<AppState>, Query(q): Query<DayQuery>) -> ApiResult<Json<Value>> {
     let now = clock::now();
-    let inner = st.store.read().await;
     let today = (q.from..q.to).contains(&now);
     // A game of last night can still run after midnight.
     let runs = |e: &Event| today && e.status == Status::Live && (now - DAY..now).contains(&e.start);
+    if q.from <= now && q.to > now - DAY {
+        // A full day needs many requests, and an open page asks each 30 s.
+        fresh(&st, 90, |e| {
+            q.sport.as_ref().is_none_or(|s| *s == e.sport) && (on_day(e, &q) || runs(e))
+        })
+        .await;
+    }
+    let inner = st.store.read().await;
     // The number of live events, for the sports tabs
     let mut live: std::collections::HashMap<&str, usize> = Default::default();
     let mut out = Vec::new();
@@ -93,6 +104,7 @@ struct Id {
 }
 
 async fn event(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    fresh(&st, 20, |e| e.id == q.id).await;
     let e = st.store.event(&q.id).await.ok_or(ApiError::NotFound)?;
     if e.status != Status::Finished {
         st.sched.view(std::iter::once(e.league.clone()));
@@ -119,6 +131,13 @@ async fn event(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Jso
     Ok(Json(json!({ "event": *e, "weekend": weekend })))
 }
 
+/// Before a page shows events: new scores for the ones that run, if they are older than `age` s.
+/// A slow source must not hold the page, so this waits 4 s at most.
+async fn fresh(st: &AppState, age: u64, want: impl Fn(&Event) -> bool) {
+    let (age, wait) = (Duration::from_secs(age), Duration::from_secs(4));
+    st.sched.refresh(age, wait, want).await;
+}
+
 /// Statistics and lineups. They can take some seconds, so the page does not wait for them.
 async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
     let e = st.store.event(&q.id).await.ok_or(ApiError::NotFound)?;
@@ -126,21 +145,27 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
     let mut found: Option<espn_details::Details> = None;
     if let (true, Some(id)) = (team_game, e.id.strip_prefix("espn:")) {
         let ttl = match e.status {
-            Status::Live => 2 * MINUTE,
+            Status::Live => MINUTE,
             Status::Finished => 30 * DAY,
             // The lineups come about 1 hour before the start.
             _ if e.start - clock::now() < 90 * MINUTE => 5 * MINUTE,
             _ => 60 * MINUTE,
         };
-        let key = format!("details:{}:{:?}", e.id, e.status);
+        // The source corrects a match page in the hours after the end.
+        let end = e.start + DAY;
+        let ttl = |(at, _): &(i64, espn_details::Details)| match e.status {
+            Status::Finished if *at < end => 15 * MINUTE,
+            _ => ttl,
+        };
+        let key = format!("details2:{}:{:?}", e.id, e.status);
         let id = id.to_owned();
         let league = e.league.clone();
         let fetch = st.fetch.clone();
         let read = || async move {
             let root = fetch.json(&espn::summary_url(&league, &id)).await?;
-            Ok(espn_details::details(&root))
+            Ok((clock::now(), espn_details::details(&root)))
         };
-        found = Some(cached(&st, &key, |_| ttl, read).await?);
+        found = Some(cached(&st, &key, ttl, read).await?.1);
     }
     Ok(Json(json!({ "details": found })))
 }
@@ -180,6 +205,12 @@ where
     }
 }
 
+/// `cached` has an answer for this key, and shows it after an error.
+async fn is_kept(st: &AppState, key: &str) -> anyhow::Result<bool> {
+    let kept: Option<Value> = db::get(&st.store.db, &format!("cache:{key}")).await?;
+    Ok(kept.is_some())
+}
+
 async fn leagues() -> Json<Value> {
     let sports: Vec<_> = catalog::SPORTS
         .iter()
@@ -191,27 +222,86 @@ async fn leagues() -> Json<Value> {
 
 async fn league(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
     let l = catalog::league(&q.id).ok_or(ApiError::NotFound)?;
-    let mut tables = Sourced::default();
-    if l.info().standings {
-        let main = Main {
-            url: espn::standings_url(l.id),
-            read: espn_details::standings,
-            link: backup::link_tables,
-        };
-        let others = backup::tables(&l, clock::today());
-        let key = format!("table2:{}", l.id);
-        tables = match sourced(&st, &l, &key, 6 * 60 * MINUTE, main, others).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!("table of {}: {e}", l.id);
-                Sourced::default()
-            }
-        };
-    }
+    st.sched.view(std::iter::once(q.id.clone()));
+    fresh(&st, 45, |e| e.league == l.id).await;
+    let tables = table(&st, &l).await.unwrap_or_else(|e| {
+        tracing::warn!("table of {}: {e}", l.id);
+        Sourced::default()
+    });
     let events = select(&st, |e| e.league == l.id).await;
     Ok(Json(
         json!({ "league": l.info(), "events": events, "tables": tables.list, "source": tables.source }),
     ))
+}
+
+/// The table of a league, or an empty list if it has none.
+async fn table(st: &AppState, l: &League) -> ApiResult<Sourced<Table>> {
+    if !l.info().standings {
+        return Ok(Sourced::default());
+    }
+    let main = Main {
+        url: espn::standings_url(l.id),
+        read: espn_details::standings,
+        link: backup::link_tables,
+    };
+    // On a day with matches, the table changes after each end.
+    let now = clock::now();
+    let inner = st.store.read().await;
+    let mut events = inner.events.values();
+    let match_day = events.any(|e| e.league == l.id && (now - 10 * HOUR..now).contains(&e.start));
+    drop(inner);
+    let ttl = if match_day { 10 * MINUTE } else { 6 * HOUR };
+    let others = backup::tables(l, clock::today());
+    sourced(st, l, &format!("table3:{}", l.id), ttl, main, others).await
+}
+
+/// The playoffs that run or start soon, or else the last ones.
+async fn playoffs(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    let l = catalog::league(&q.id).ok_or(ApiError::NotFound)?;
+    if !season::has_playoffs(l.id) {
+        return Ok(Json(json!({ "year": 0, "rounds": [] })));
+    }
+    st.sched.view(std::iter::once(q.id.clone()));
+    fresh(&st, 45, |e| e.league == l.id).await;
+    let now = clock::now();
+    let key = format!("playoffs:{}", l.id);
+    // The rounds, and if a newer season had an error
+    let read = || async {
+        let mut error = None;
+        for urls in season::playoff_urls(l.id, clock::today()) {
+            match st.fetch.all(&urls).await {
+                Ok(roots) => {
+                    let rounds = season::playoffs(&l, &roots);
+                    if !rounds.is_empty() {
+                        return Ok((rounds, error.is_some()));
+                    }
+                }
+                // The kept answer can have the newer season.
+                Err(e) if is_kept(&st, &key).await? => return Err(e),
+                Err(e) => error = Some(e),
+            }
+        }
+        error.map_or(Ok((vec![], false)), Err)
+    };
+    let ttl = |(rounds, failed): &(Vec<season::Round>, bool)| match failed {
+        true => 20 * MINUTE,
+        false => season::playoffs_ttl(rounds, now),
+    };
+    let (mut rounds, _) = cached(&st, &key, ttl, read).await?;
+    let inner = st.store.read().await;
+    let mut year = 0;
+    for s in rounds.iter_mut().flat_map(|r| &mut r.series) {
+        s.refresh(|id| inner.events.get(id).map(|e| &**e));
+        year = s
+            .games
+            .iter()
+            .fold(year, |y, g| y.max(clock::date(g.start).year()));
+    }
+    for r in &mut rounds {
+        r.series.retain(|s| !s.games.is_empty());
+    }
+    rounds.retain(|r| !r.series.is_empty());
+    Ok(Json(json!({ "year": year, "rounds": rounds })))
 }
 
 /// The best players of the season. Only for its own tab: the answer of the source is large.
@@ -334,7 +424,10 @@ async fn known_teams(st: &AppState, l: &League) -> Vec<Known> {
 }
 
 async fn team(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    fresh(&st, 45, |e| e.has_team(&q.id)).await;
     let events = select(&st, |e| e.has_team(&q.id)).await;
+    let leagues = team_leagues(&st, &q.id).await;
+    st.sched.view(events.iter().map(|e| e.league.clone()));
     let inner = st.store.read().await;
     let known = inner.teams.get(&q.id).cloned();
     let team = known.or_else(|| from_events(&q.id, &events)).or_else(|| {
@@ -348,7 +441,96 @@ async fn team(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json
         })
     });
     let team = team.ok_or(ApiError::NotFound)?;
-    Ok(Json(json!({ "team": team, "events": events })))
+    let ids: Vec<_> = leagues.iter().map(|l| l.id).collect();
+    Ok(Json(json!({
+        "team": team, "events": events, "leagues": ids,
+        "standings": leagues.iter().any(|l| l.info().standings),
+        "stats": stats_league(&leagues).is_some(),
+    })))
+}
+
+/// The competitions of a team in the calendar, the one with the most matches first.
+async fn team_leagues(st: &AppState, id: &str) -> Vec<League> {
+    let inner = st.store.read().await;
+    let mut count: std::collections::BTreeMap<&str, i32> = Default::default();
+    let mine = |e: &&std::sync::Arc<Event>| e.status != Status::Removed && e.has_team(id);
+    for e in inner.events.values().filter(mine) {
+        *count.entry(&e.league).or_default() += 1;
+    }
+    if let Some(t) = inner.teams.get(id) {
+        count.entry(&t.league).or_default();
+    }
+    let mut out: Vec<_> = count
+        .into_iter()
+        .filter_map(|(l, n)| Some((n, catalog::league(l)?)))
+        .collect();
+    out.sort_by_key(|(n, l)| (std::cmp::Reverse(*n), l.rank));
+    out.into_iter().map(|x| x.1).collect()
+}
+
+/// The league for the statistics of a team. Golf has them for players only.
+fn stats_league(leagues: &[League]) -> Option<&League> {
+    let of_teams = |l: &&League| l.info().stats && l.sport != "golf";
+    // Before the season, a club can have more friendly matches than others.
+    leagues
+        .iter()
+        .find(|l| of_teams(l) && !l.id.contains("friendly"))
+        .or_else(|| leagues.iter().find(of_teams))
+}
+
+/// The tables that have this team. A cup without groups has none.
+async fn team_tables(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    let mut out = Vec::new();
+    let mut error = None;
+    let leagues = team_leagues(&st, &q.id).await;
+    for l in leagues.iter().filter(|l| l.info().standings).take(5) {
+        match table(&st, l).await {
+            Ok(mut t) => {
+                t.list.retain(|t| t.rows.iter().any(|r| r.id == q.id));
+                if !t.list.is_empty() {
+                    out.push(json!({ "league": l.id, "tables": t.list, "source": t.source }));
+                }
+            }
+            Err(e) => error = Some(e),
+        }
+    }
+    match error {
+        Some(e) if out.is_empty() => Err(e),
+        _ => Ok(Json(json!({ "leagues": out }))),
+    }
+}
+
+/// The season of one team in its league.
+async fn team_stats(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    let leagues = team_leagues(&st, &q.id).await;
+    let Some(l) = stats_league(&leagues) else {
+        return Ok(Json(json!({ "league": "", "groups": [], "leaders": [] })));
+    };
+    let key = format!("team:{}:{}", l.id, q.id);
+    let read = || async {
+        if l.sport != "soccer" {
+            let root = st.fetch.json(&season::stats_url(l.id, &q.id)).await?;
+            return Ok(season::team_stats(l, &root));
+        }
+        let table = st.fetch.json(&espn::standings_url(l.id)).await;
+        let roster = st.fetch.json(&season::roster_url(l.id, &q.id)).await;
+        let found = season::soccer_stats(&q.id, table.as_ref().ok(), roster.as_ref().ok());
+        match (table, roster) {
+            (Err(e), Err(_)) => Err(e),
+            // Half an answer is better than none, but not better than the kept one.
+            (Err(e), _) | (_, Err(e)) if is_kept(&st, &key).await? => Err(e),
+            _ => Ok(found),
+        }
+    };
+    // One of the two answers can be missing.
+    let full = |s: &season::TeamStats| {
+        !s.groups.is_empty() && (l.sport != "soccer" || !s.leaders.is_empty())
+    };
+    let ttl = |s: &season::TeamStats| if full(s) { 3 * HOUR } else { 20 * MINUTE };
+    let s = cached(&st, &key, ttl, read).await?;
+    Ok(Json(
+        json!({ "league": l.id, "groups": s.groups, "leaders": s.leaders }),
+    ))
 }
 
 fn from_events(id: &str, events: &[Event]) -> Option<Team> {

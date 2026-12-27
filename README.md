@@ -49,6 +49,8 @@ All requests go through `src/fetch.rs`:
 * calendars are read 1 or 2 times a day;
 * scores are read each 60 s, and only while a *followed* event runs or somebody looks at the page of today.
   All soccer matches of a day are one request. Golf is read each 5 minutes;
+* a page that opens asks for new scores first, if the last ones are older than 20 s (a match), 45 s (a team or
+  a competition), 90 s (a day) or some minutes (golf and practice). It waits 4 s at most, and then it shows what the server has;
 * match details and tables are read when somebody opens them, and then kept;
 * each logo is read once.
 
@@ -105,6 +107,15 @@ The star puts a team, player or competition in the favorites. The bell next to i
 off, so that a favorite can be silent. One bell is enough: a match gives notifications if one of its teams or its
 competition has the bell on. In the matches of the favorites, each match also has its own bell, which decides for
 that match only and also shows its setting after the end. These matches follow their start time.
+
+### Pages of competitions and teams
+
+* **Standings**: a colour shows the places for a cup, the playoffs or the relegation. ESPN sends the colours for soccer;
+  for the NFL, NBA, NHL and MLB, they come from the number of places in the playoffs.
+* **Playoffs**: NFL, NBA, WNBA, MLB, NHL, MLS, college football and men's college basketball. From one month before the
+  start, the page shows the new ones, and until then the last ones.
+* **A team** has its matches, results, competitions, the tables that contain it, and its statistics. ESPN has no
+  statistics for soccer teams, so these come from the table and the players.
 
 ### Updates of the app
 

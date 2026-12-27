@@ -8,7 +8,7 @@
 //! The times of the last requests are in the database, so a restart does not ask again.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,7 +26,7 @@ use crate::{
     fetch::Fetcher,
     model::{Event, Follow, Status},
     sources::{backup, calendar, espn, motogp, sportsdb, sportsdb::Call},
-    store::{Store, status_by_clock},
+    store::{Inner, Store, status_by_clock},
 };
 
 pub struct Scheduler {
@@ -37,6 +37,8 @@ pub struct Scheduler {
     viewed: Mutex<HashMap<String, Instant>>,
     /// A score that went down after a change of the source: it must come two times. See `steady`.
     doubts: Mutex<HashMap<String, [Option<u32>; 2]>>,
+    /// One lock for each live request, so that the same one does not run two times.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// One live request, and the events that it is for.
@@ -50,6 +52,16 @@ enum Live {
     MotoGp,
 }
 
+impl Live {
+    fn host(&self) -> &'static str {
+        match self {
+            Live::Golf(..) => "site.web.api.espn.com",
+            Live::MotoGp => "api.motogp.pulselive.com",
+            _ => "site.api.espn.com",
+        }
+    }
+}
+
 impl Scheduler {
     pub fn new(store: Arc<Store>, fetch: Arc<Fetcher>, config: Arc<Config>) -> Self {
         Self {
@@ -58,6 +70,7 @@ impl Scheduler {
             config,
             viewed: Mutex::default(),
             doubts: Mutex::default(),
+            turns: Mutex::default(),
         }
     }
 
@@ -110,6 +123,9 @@ impl Scheduler {
     pub(crate) async fn clean(&self, now: i64) -> Result<()> {
         if self.due("clean", DAY, now).await? {
             self.store.clean(now).await?;
+            // Each day has new requests.
+            let mut turns = self.turns.lock().unwrap();
+            turns.retain(|_, t| Arc::strong_count(t) > 1);
         }
         Ok(())
     }
@@ -117,65 +133,133 @@ impl Scheduler {
     // ----- Scores -----
 
     pub(crate) async fn live(&self, now: i64) -> Result<()> {
-        // For each request: how often, and the events that need it
-        let mut jobs: HashMap<Live, (i64, Vec<String>)> = HashMap::new();
-        {
-            let inner = self.store.read().await;
-            let viewed = self.viewed.lock().unwrap();
-            for e in inner.events.values().filter(|e| is_hot(e, now)) {
-                let followed = e.followed(&inner.follows);
-                let seen = viewed
-                    .get(&e.league)
-                    .is_some_and(|t| t.elapsed().as_secs() < 180);
-                if !followed && !seen {
-                    continue;
-                }
-                let Some(league) = catalog::league(&e.league) else {
-                    continue;
-                };
-                let Some(job) = live_job(&league, e) else {
-                    continue;
-                };
-                let base = self.config.live_interval.as_millis() as i64;
-                // Long after the start, only the result is missing.
-                let late = match e.status {
-                    Status::Live => 12 * HOUR,
-                    _ => 5 * HOUR,
-                };
-                let every = match &job {
-                    // One leaderboard changes slowly.
-                    Live::Golf(..) if in_play(e, now) => 5 * base,
-                    Live::Golf(..) => HOUR,
-                    _ if now > e.start + late => HOUR,
-                    _ if e.kind == "practice" => 5 * base,
-                    _ if !followed || e.sport == "tennis" => 3 * base,
-                    _ => base,
-                };
-                let old = jobs.entry(job).or_insert((every, vec![]));
-                old.0 = every.min(old.0);
-                old.1.push(e.id.clone());
-            }
-        }
-        for (job, (mut every, events)) in jobs {
-            let host = match job {
-                Live::Golf(..) => "site.web.api.espn.com",
-                Live::MotoGp => "api.motogp.pulselive.com",
-                _ => "site.api.espn.com",
-            };
-            // While it has a pause, only the backups are asked.
-            if self.fetch.is_busy(host) && self.fetch.is_ready(host) {
-                every *= 3;
-            }
-            let key = format!("live:{job:?}");
-            if !self.due(&key, every, now).await? {
-                continue;
-            }
-            if let Err(e) = self.run_live(&job).await {
-                tracing::warn!("{job:?}: {e:#}");
-                self.backup(&events, now).await?;
-            }
+        let jobs = self.plan(&*self.store.read().await, now, |_| false);
+        for (job, (every, events)) in jobs {
+            self.turn(&job, every, &events, now).await?;
         }
         Ok(())
+    }
+
+    /// The requests that are needed now: how often, and for which events. These are the events that
+    /// somebody follows or saw some minutes ago, and those of `want`.
+    fn plan(
+        &self,
+        inner: &Inner,
+        now: i64,
+        want: impl Fn(&Event) -> bool,
+    ) -> HashMap<Live, (i64, Vec<String>)> {
+        let mut jobs: HashMap<Live, (i64, Vec<String>)> = HashMap::new();
+        let viewed = self.viewed.lock().unwrap();
+        let seen = |e: &Event| {
+            let t = viewed.get(&e.league);
+            t.is_some_and(|t| t.elapsed().as_secs() < 180)
+        };
+        let needed = |e: &Event| e.followed(&inner.follows) || seen(e) || want(e);
+        for e in inner
+            .events
+            .values()
+            .filter(|e| is_hot(e, now) && needed(e))
+        {
+            let Some(league) = catalog::league(&e.league) else {
+                continue;
+            };
+            let Some(job) = live_job(&league, e) else {
+                continue;
+            };
+            let base = self.config.live_interval.as_millis() as i64;
+            // Long after the start, only the result is missing.
+            let late = match e.status {
+                Status::Live => 12 * HOUR,
+                _ => 5 * HOUR,
+            };
+            let every = match &job {
+                // One leaderboard changes slowly.
+                Live::Golf(..) if in_play(e, now) => 5 * base,
+                Live::Golf(..) => HOUR,
+                _ if now > e.start + late => HOUR,
+                _ if e.kind == "practice" => 5 * base,
+                _ if !e.followed(&inner.follows) || e.sport == "tennis" => 3 * base,
+                _ => base,
+            };
+            let old = jobs.entry(job).or_insert((every, vec![]));
+            old.0 = every.min(old.0);
+            old.1.push(e.id.clone());
+        }
+        jobs
+    }
+
+    /// One request, if its last one is `every` ms ago.
+    async fn turn(&self, job: &Live, mut every: i64, events: &[String], now: i64) -> Result<()> {
+        let host = job.host();
+        // While it has a pause, only the backups are asked.
+        if self.fetch.is_busy(host) && self.fetch.is_ready(host) {
+            every *= 3;
+        }
+        let key = format!("live:{job:?}");
+        // The second one waits for the answer of the first one, and then it has nothing to do.
+        let turn = self
+            .turns
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let _mine = turn.lock().await;
+        if !self.due(&key, every, now).await? {
+            return Ok(());
+        }
+        if let Err(e) = self.run_live(job).await {
+            tracing::warn!("{job:?}: {e:#}");
+            self.backup(events, now).await?;
+        }
+        Ok(())
+    }
+
+    /// Somebody opens a page with these events: asks for scores that are older than `age`, and waits
+    /// for them, but not longer than `wait`. After that time, the requests still go on.
+    pub async fn refresh(
+        self: &Arc<Self>,
+        age: Duration,
+        wait: Duration,
+        want: impl Fn(&Event) -> bool,
+    ) {
+        if !self.config.fetch {
+            return;
+        }
+        let now = clock::now();
+        let jobs = {
+            let inner = self.store.read().await;
+            let wanted = inner.events.values().filter(|e| is_hot(e, now) && want(e));
+            let wanted: HashSet<_> = wanted
+                .filter_map(|e| live_job(&catalog::league(&e.league)?, e))
+                .collect();
+            // Each request also has the other events that need it. If the source fails, the
+            // backups must get all of them: this request counts for the scheduler too.
+            let mut jobs = self.plan(&inner, now, &want);
+            jobs.retain(|job, _| wanted.contains(job));
+            jobs
+        };
+        let age = age.as_millis() as i64;
+        let base = self.config.live_interval.as_millis() as i64;
+        let me = self.clone();
+        // One at a time: a match that somebody opens now must not wait for a full day of requests.
+        let all = tokio::spawn(async move {
+            for (job, (every, events)) in jobs {
+                let every = match every {
+                    // A result that is late for hours does not come in the next seconds.
+                    HOUR.. => 5 * MINUTE,
+                    // Golf and practice change slowly, and golf has a small limit for each day.
+                    n if n > 3 * base => n / 2,
+                    // The backups have small limits too.
+                    _ if !me.fetch.is_ready(job.host()) => age.max(base),
+                    _ => age,
+                };
+                if let Err(e) = me.turn(&job, every, &events, now).await {
+                    tracing::warn!("refresh: {e:#}");
+                }
+            }
+        });
+        let _ = tokio::time::timeout(wait, all).await;
     }
 
     /// The first source did not answer: asks the others, until each match has news.

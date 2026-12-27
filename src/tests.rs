@@ -1147,7 +1147,7 @@ async fn tables_and_statistics_have_a_backup() {
     s.get(stats).await;
     assert_eq!(log.lock().unwrap().len(), before);
     let db = &s.state.store.db;
-    let key = "cache:table2:soccer/eng.1";
+    let key = "cache:table3:soccer/eng.1";
     let mut kept: serde_json::Value = crate::db::get(db, key).await.unwrap().unwrap();
     kept["at"] = json!(now() - 21 * 60_000);
     crate::db::set(db, key, &kept).await.unwrap();
@@ -1163,6 +1163,486 @@ async fn tables_and_statistics_have_a_backup() {
     crate::db::set(db, key, &kept).await.unwrap();
     *mode.lock().unwrap() = "all down";
     assert_eq!(s.get(table).await["tables"], kept["value"]["list"]);
+}
+
+/// The bug: a page showed the old score, and the new one only at its next request.
+#[tokio::test]
+async fn a_page_opens_with_new_scores() {
+    let t = Two::new().await;
+    let n = || t.log.lock().unwrap().len();
+    let home = |v: &Value| v["home"]["score"].as_str().unwrap().to_owned();
+    t.espn("in", "STATUS_SECOND_HALF", "70'", ("1", "0"));
+    let v = t.server.get("/api/v1/event?id=espn:77").await;
+    assert_eq!(
+        (home(&v["event"]), &v["event"]["status"]),
+        ("1".into(), &json!("live"))
+    );
+    assert_eq!(n(), 1);
+    // The next page some seconds later uses the same answer.
+    t.espn("in", "STATUS_SECOND_HALF", "72'", ("2", "0"));
+    let v = t.server.get("/api/v1/event?id=espn:77").await;
+    assert_eq!((home(&v["event"]), n()), ("1".into(), 1));
+    // Later, each page asks again.
+    let paths = [
+        "/api/v1/event?id=espn:77".to_owned(),
+        format!("/api/v1/team?id={CHELSEA}"),
+        "/api/v1/league?id=soccer/eng.1".to_owned(),
+        format!(
+            "/api/v1/day?from={}&to={}&date=x",
+            now() - 43_200_000,
+            now() + 43_200_000
+        ),
+    ];
+    for (i, path) in paths.iter().enumerate() {
+        let score = (3 + i).to_string();
+        t.espn("in", "STATUS_SECOND_HALF", "75'", (&score, "0"));
+        let last = now() - 95_000;
+        sqlx::query("UPDATE kv SET value = ? WHERE key LIKE 'at:live:%'")
+            .bind(last.to_string())
+            .execute(&t.server.state.store.db)
+            .await
+            .unwrap();
+        let v = t.server.get(path).await;
+        let e = if v["event"].is_object() {
+            &v["event"]
+        } else {
+            &v["events"][0]
+        };
+        assert_eq!(home(e), score, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn two_pages_at_the_same_time_make_one_request() {
+    let t = Two::new().await;
+    t.espn("in", "STATUS_SECOND_HALF", "70'", ("1", "0"));
+    let path = "/api/v1/event?id=espn:77";
+    let (a, b, c) = tokio::join!(t.server.get(path), t.server.get(path), t.server.get(path));
+    for v in [a, b, c] {
+        assert_eq!(v["event"]["home"]["score"], "1");
+    }
+    assert_eq!(t.log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_page_without_a_live_match_asks_nobody() {
+    let t = Two::new().await;
+    let mut e = (*t.server.state.store.event("espn:77").await.unwrap()).clone();
+    e.id = "espn:78".into();
+    e.start = now() + 86_400_000;
+    t.server.put(e).await;
+    t.server.get("/api/v1/event?id=espn:78").await;
+    assert_eq!(t.log.lock().unwrap().len(), 0);
+    // All sources fail: the page still comes, with what the server has.
+    let v = t.server.get("/api/v1/event?id=espn:77").await;
+    assert_eq!(v["event"]["status"], "scheduled");
+}
+
+/// A slow source must not hold the page, and its answer must still arrive.
+#[tokio::test]
+async fn a_request_goes_on_after_the_page_stops_its_wait() {
+    let t = Two::new().await;
+    t.espn("in", "STATUS_SECOND_HALF", "70'", ("1", "0"));
+    let (age, wait) = (Duration::from_secs(20), Duration::ZERO);
+    t.server.state.sched.refresh(age, wait, |_| true).await;
+    for _ in 0..200 {
+        let e = t.server.state.store.event("espn:77").await.unwrap();
+        if e.status == Status::Live {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the score did not arrive");
+}
+
+/// A result that is late for hours: an open page must not ask for it each time.
+#[tokio::test]
+async fn a_very_late_result_is_asked_for_less_often() {
+    let t = Two::new().await;
+    let mut e = (*t.server.state.store.event("espn:77").await.unwrap()).clone();
+    e.start = now() - 8 * 3_600_000;
+    t.server.put(e).await;
+    t.espn("in", "STATUS_SECOND_HALF", "70'", ("1", "0"));
+    for (ago, requests) in [(60_000, 0), (6 * 60_000, 1)] {
+        for day in [now(), now() - 86_400_000] {
+            // The day of a match is that of New York.
+            let day = crate::sources::espn::day(day)
+                .strftime("%Y%m%d")
+                .to_string();
+            let key = format!("at:live:Soccer(\"{day}\")");
+            crate::db::set(&t.server.state.store.db, &key, &(now() - ago))
+                .await
+                .unwrap();
+        }
+        t.server.get("/api/v1/event?id=espn:77").await;
+        let asked = t
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.contains("scoreboard"))
+            .count();
+        assert_eq!(asked, requests, "{ago}");
+    }
+}
+
+/// The host of golf has a small limit, and an open page asks each 30 s.
+#[tokio::test]
+async fn an_open_golf_page_does_not_use_up_the_limit() {
+    let t = Two::new().await;
+    let mut e = (*t.server.state.store.event("espn:77").await.unwrap()).clone();
+    e.id = "espn:401".into();
+    e.league = "golf/pga".into();
+    e.sport = "golf".into();
+    e.status = Status::Live;
+    (e.home, e.away) = (None, None);
+    t.server.put(e).await;
+    let key = "at:live:Golf(\"golf/pga\", \"401\")";
+    for (ago, requests) in [(100_000, 0), (200_000, 1)] {
+        crate::db::set(&t.server.state.store.db, key, &(now() - ago))
+            .await
+            .unwrap();
+        t.server.get("/api/v1/event?id=espn:401").await;
+        assert_eq!(t.log.lock().unwrap().len(), requests, "{ago}");
+    }
+}
+
+/// One request is for all soccer of a day. The page of one match must not take the backup from another.
+#[tokio::test]
+async fn an_open_page_also_gets_the_backup_for_the_other_favorites() {
+    let t = Two::new().await;
+    let mut e = (*t.server.state.store.event("espn:77").await.unwrap()).clone();
+    e.id = "espn:78".into();
+    e.league = "soccer/esp.1".into();
+    e.home.as_mut().unwrap().id = "soccer:83".into();
+    e.away.as_mut().unwrap().id = "soccer:86".into();
+    t.server.put(e).await;
+    let body =
+        json!({"kind": "team", "id": CHELSEA, "name": "Chelsea", "sport": "soccer", "on": true});
+    t.server.call("PUT", "/api/v1/follow", Some(body)).await;
+    t.other("live", "Second half", ("2", "1"));
+    t.server.get("/api/v1/event?id=espn:78").await;
+    let e = t.server.state.store.event("espn:77").await.unwrap();
+    assert_eq!(
+        (e.status, e.home.as_ref().unwrap().score.as_str()),
+        (Status::Live, "2")
+    );
+}
+
+/// Changes the time of all kept answers.
+async fn make_old(s: &Server, hours: i64) {
+    let sql = "UPDATE kv SET value = json_set(value, '$.at', json_extract(value, '$.at') - ?) WHERE key LIKE 'cache:%'";
+    let q = sqlx::query(sql).bind(hours * 3_600_000);
+    q.execute(&s.state.store.db).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_source_error_does_not_replace_a_good_answer() {
+    let bad = Arc::new(Mutex::new(String::new()));
+    let b = bad.clone();
+    let s = Server::with_sources(move |url| {
+        let bad = b.lock().unwrap().clone();
+        if !bad.is_empty() && url.contains(&bad) {
+            return (500, vec![]);
+        }
+        let v = match url {
+            u if u.contains("/standings") => json!({"standings": {"entries": [{"team": {"id": "363"}, "stats": [{"name": "points", "displayValue": "23"}]}]}}),
+            u if u.contains("/roster") => json!({"athletes": [{"displayName": "Palmer", "statistics": {"splits": {"categories": [{"stats": [{"name": "totalGoals", "displayValue": "6"}]}]}}}]}),
+            u if u.contains("/summary") => json!({"gameInfo": {"attendance": 12345}}),
+            _ => return (404, vec![]),
+        };
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    let mut e = game(
+        "espn:1",
+        (CHELSEA, "1"),
+        ("soccer:359", "0"),
+        Status::Finished,
+    );
+    e.start = now() - 5 * 3_600_000;
+    s.put(e.clone()).await;
+    let stats = format!("/api/v1/team/stats?id={CHELSEA}");
+    // Without a kept answer, one half is better than nothing.
+    *bad.lock().unwrap() = "/roster".into();
+    let v = s.get(&stats).await;
+    assert_eq!(
+        (v["groups"].as_array().unwrap().len(), &v["leaders"]),
+        (1, &json!([]))
+    );
+    *bad.lock().unwrap() = String::new();
+    s.state.fetch.no_pause().await;
+    make_old(&s, 4).await;
+    assert_eq!(s.get(&stats).await["leaders"].as_array().unwrap().len(), 1);
+    *bad.lock().unwrap() = "/roster".into();
+    make_old(&s, 4).await;
+    assert_eq!(s.get(&stats).await["leaders"].as_array().unwrap().len(), 1);
+
+    // The statistics of a match that was read soon after its end stay on the next day.
+    *bad.lock().unwrap() = String::new();
+    s.state.fetch.no_pause().await;
+    let first = s.get("/api/v1/details?id=espn:1").await;
+    assert!(first["details"].is_object());
+    e.start -= 2 * 86_400_000;
+    s.put(e).await;
+    make_old(&s, 48).await;
+    *bad.lock().unwrap() = "/summary".into();
+    assert_eq!(s.get("/api/v1/details?id=espn:1").await, first);
+}
+
+/// One season has an error: the page shows the last one, but only for a short time.
+#[tokio::test]
+async fn the_playoffs_with_an_error() {
+    let bad = Arc::new(Mutex::new(1));
+    let b = bad.clone();
+    let s = Server::with_sources(move |_| {
+        let mut n = b.lock().unwrap();
+        if *n > 0 {
+            *n -= 1;
+            return (404, vec![]);
+        }
+        let side = |which: &str, id: &str| json!({"homeAway": which, "score": "0", "team": {"id": id, "displayName": id}});
+        let v = json!({"events": [{"id": "9", "date": "2025-04-20T18:00Z", "season": {"slug": "post-season"}, "competitions": [{"date": "2025-04-20T18:00Z",
+            "competitors": [side("home", "1"), side("away", "2")], "status": {"type": {"name": "STATUS_FINAL", "state": "post", "completed": true}}}]}]});
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    let path = "/api/v1/playoffs?id=hockey/nhl";
+    let v = s.get(path).await;
+    assert_eq!(v["year"], 2025);
+    // Later, all fails: the kept answer stays.
+    *bad.lock().unwrap() = 99;
+    make_old(&s, 1).await;
+    assert_eq!(s.get(path).await, v);
+    assert!(*bad.lock().unwrap() < 99, "it was old after 1 hour");
+    assert_eq!(
+        s.call("GET", "/api/v1/playoffs?id=basketball/nba", None)
+            .await
+            .0,
+        StatusCode::BAD_GATEWAY
+    );
+}
+
+#[tokio::test]
+async fn an_american_team_and_a_golf_player() {
+    let s = Server::with_sources(|url| {
+        if !url.contains("/basketball/nba/teams/13/statistics?seasontype=2") {
+            return (404, vec![]);
+        }
+        let v = json!({"results": {"stats": {"categories": [{"name": "offensive", "stats": [{"name": "avgPoints", "displayValue": "116.7"}]}]}}});
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    // The team is only in the list of teams: it has no match in the calendar.
+    let team = crate::model::Team {
+        id: "basketball/nba:13".into(),
+        name: "Lakers".into(),
+        sport: "basketball".into(),
+        league: "basketball/nba".into(),
+        ..Default::default()
+    };
+    s.state.store.add_teams(vec![team]).await.unwrap();
+    let v = s.get("/api/v1/team?id=basketball/nba:13").await;
+    assert_eq!(
+        (&v["leagues"], &v["stats"]),
+        (&json!(["basketball/nba"]), &json!(true))
+    );
+    let v = s.get("/api/v1/team/stats?id=basketball/nba:13").await;
+    assert_eq!(
+        v["groups"][0]["rows"][0],
+        json!({"name": "Points per game", "value": "116.7"})
+    );
+    assert_eq!(v["leaders"], json!([]));
+
+    // A favorite that is not in the calendar still has its page.
+    let body =
+        json!({"kind": "team", "id": "golf:1", "name": "Player", "sport": "golf", "on": true});
+    s.call("PUT", "/api/v1/follow", Some(body)).await;
+    let v = s.get("/api/v1/team?id=golf:1").await;
+    assert_eq!(
+        (&v["team"]["name"], &v["leagues"], &v["stats"]),
+        (&json!("Player"), &json!([]), &json!(false))
+    );
+
+    // Golf has statistics for all players together, not for one.
+    let mut e = game("espn:5", ("golf:1", ""), ("golf:2", ""), Status::Scheduled);
+    e.league = "golf/pga".into();
+    e.start += 86_400_000;
+    s.put(e).await;
+    let v = s.get("/api/v1/team?id=golf:1").await;
+    assert_eq!(
+        (&v["leagues"], &v["stats"]),
+        (&json!(["golf/pga"]), &json!(false))
+    );
+}
+
+/// The new season has no games yet, so the page shows the last one.
+#[tokio::test]
+async fn the_playoffs_before_the_calendar_is_ready() {
+    let log = Log::default();
+    let l = log.clone();
+    let s = Server::with_sources(move |url| {
+        l.lock().unwrap().push(url.to_owned());
+        // The first season is empty, with 3 months.
+        if l.lock().unwrap().len() <= 3 {
+            return (200, b"{\"events\": []}".to_vec());
+        }
+        let side = |which: &str, id: &str| json!({"homeAway": which, "score": "0", "team": {"id": id, "displayName": id}});
+        let v = json!({"events": [{"id": "9", "date": "2025-04-20T18:00Z", "season": {"slug": "post-season"}, "competitions": [{"date": "2025-04-20T18:00Z",
+            "competitors": [side("home", "1"), side("away", "2")], "status": {"type": {"name": "STATUS_FINAL", "state": "post", "completed": true}}}]}]});
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    let v = s.get("/api/v1/playoffs?id=hockey/nhl").await;
+    assert_eq!(
+        (&v["year"], &v["rounds"][0]["name"]),
+        (&json!(2025), &json!("Playoffs"))
+    );
+    assert_eq!(v["rounds"][0]["series"].as_array().unwrap().len(), 1);
+    // The second page uses the kept answer.
+    let n = log.lock().unwrap().len();
+    s.get("/api/v1/playoffs?id=hockey/nhl").await;
+    assert_eq!(log.lock().unwrap().len(), n);
+}
+
+#[tokio::test]
+async fn the_page_of_a_team_has_its_competitions_tables_and_statistics() {
+    let down = Arc::new(Mutex::new(false));
+    let d = down.clone();
+    let s = Server::with_sources(move |url| {
+        if *d.lock().unwrap() {
+            return (500, vec![]);
+        }
+        let entry = |id: &str| json!({"team": {"id": id, "displayName": "T"}, "stats": [{"name": "points", "abbreviation": "P", "displayValue": "23"}]});
+        let table = |name: &str, ids: [&str; 2]| json!({"name": name, "standings": {"entries": ids.map(entry)}});
+        let v = match url {
+            u if u.contains("eng.1/standings") => table("League", ["363", "359"]),
+            u if u.contains("uefa.champions/standings") => json!({"children": [table("Group A", ["1", "2"]), table("Group B", ["363", "3"])]}),
+            u if u.contains("/roster") => json!({"athletes": [{"displayName": "Palmer", "statistics": {"splits": {"categories": [{"stats": [{"name": "totalGoals", "displayValue": "6"}]}]}}}]}),
+            _ => return (404, vec![]),
+        };
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    for (i, league) in [
+        "soccer/uefa.champions",
+        "soccer/eng.1",
+        "soccer/eng.1",
+        "soccer/eng.fa",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut e = game(
+            &format!("espn:{i}"),
+            (CHELSEA, ""),
+            ("soccer:359", ""),
+            Status::Scheduled,
+        );
+        e.league = (*league).into();
+        e.start += 86_400_000;
+        s.put(e).await;
+    }
+    let v = s.get(&format!("/api/v1/team?id={CHELSEA}")).await;
+    assert_eq!(
+        v["leagues"][0], "soccer/eng.1",
+        "the one with the most matches"
+    );
+    assert_eq!(v["leagues"].as_array().unwrap().len(), 3);
+    assert_eq!((&v["standings"], &v["stats"]), (&json!(true), &json!(true)));
+
+    let tables = format!("/api/v1/team/tables?id={CHELSEA}");
+    let stats = format!("/api/v1/team/stats?id={CHELSEA}");
+    *down.lock().unwrap() = true;
+    assert_eq!(
+        s.call("GET", &tables, None).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(s.call("GET", &stats, None).await.0, StatusCode::BAD_GATEWAY);
+    *down.lock().unwrap() = false;
+    s.state.fetch.no_pause().await;
+
+    let v = s.get(&tables).await;
+    let found: Vec<_> = v["leagues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                &l["league"],
+                l["tables"].as_array().unwrap().len(),
+                &l["tables"][0]["name"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("soccer/eng.1"), 1, &json!("League")),
+            (&json!("soccer/uefa.champions"), 1, &json!("Group B"))
+        ]
+    );
+    let v = s.get(&stats).await;
+    assert_eq!(
+        (&v["league"], &v["groups"][0]["rows"][0]["value"]),
+        (&json!("soccer/eng.1"), &json!("23"))
+    );
+    assert_eq!(v["leaders"][0]["rows"][0]["name"], "Palmer");
+    // A team that nobody knows
+    assert_eq!(
+        s.get("/api/v1/team/tables?id=x").await["leagues"],
+        json!([])
+    );
+    assert_eq!(s.get("/api/v1/team/stats?id=x").await["groups"], json!([]));
+}
+
+#[tokio::test]
+async fn the_playoffs_have_the_scores_of_the_calendar() {
+    let s = Server::with_sources(|url| {
+        if !url.contains("football/nfl/scoreboard") {
+            return (404, vec![]);
+        }
+        let side = |which: &str, id: &str| json!({"homeAway": which, "score": "0", "team": {"id": id, "displayName": id}});
+        let at = "2027-01-10T18:00Z";
+        let g = |id: &str| json!({"id": id, "date": at, "season": {"slug": "post-season"}, "competitions": [{"date": at,
+            "competitors": [side("home", "1"), side("away", "2")], "notes": [{"headline": format!("Round {id}")}],
+            "status": {"type": {"name": "STATUS_SCHEDULED", "state": "pre"}}}]});
+        (200, json!({"events": [g("7"), g("8")]}).to_string().into_bytes())
+    })
+    .await;
+    let mut e = game(
+        "espn:7",
+        ("football/nfl:1", "21"),
+        ("football/nfl:2", "3"),
+        Status::Finished,
+    );
+    e.league = "football/nfl".into();
+    e.home.as_mut().unwrap().winner = true;
+    s.put(e).await;
+    let v = s.get("/api/v1/playoffs?id=football/nfl").await;
+    let all = v["rounds"].as_array().unwrap();
+    let series = |id: &str| {
+        all.iter()
+            .find(|r| r["name"] == format!("Round {id}"))
+            .unwrap()["series"][0]
+            .clone()
+    };
+    assert_eq!(
+        (
+            &series("7")["wins"],
+            &series("7")["games"][0]["home"]["score"]
+        ),
+        (&json!([1, 0]), &json!("21"))
+    );
+    assert_eq!(series("8")["games"][0]["id"], "", "no page");
+    assert_eq!(
+        s.get("/api/v1/playoffs?id=soccer/eng.1").await["rounds"],
+        json!([])
+    );
+    assert_eq!(
+        s.call("GET", "/api/v1/playoffs?id=no", None).await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// Real samples for the calendars, and an empty answer for the rest.

@@ -124,3 +124,6 @@ export const SETTINGS = [
   ["qualifying", "Qualifying", "Also send the notifications above for qualifying"],
   ["practice", "Practice", "Also send the notifications above for practice"],
 ];
+
+/** "Premier League · 2026-27 English Premier League" says it two times. */
+export const tableName = (league, table) => (!table || table.includes(league) ? table || league : `${league} · ${table}`);

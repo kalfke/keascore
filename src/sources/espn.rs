@@ -26,7 +26,13 @@ pub fn scoreboard_url(path: &str, dates: &str) -> String {
         "basketball/mens-college-basketball" => "&groups=50",
         _ => "",
     };
-    format!("{BASE}/{path}/scoreboard?dates={dates}&limit={LIMIT}{group}")
+    // For this one, the maximum is lower. It has about 300 games in a month.
+    let limit = if path == "football/college-football" {
+        500
+    } else {
+        LIMIT
+    };
+    format!("{BASE}/{path}/scoreboard?dates={dates}&limit={limit}{group}")
 }
 
 /// Golf: tee times and positions, much smaller than the scoreboard with each hole.

@@ -27,10 +27,10 @@ const match = (id, status, start) => ({
   id, status, start, league: "l", sport: "soccer", kind: "match", clock: "", tbd: null, name: "", group: "", venue: "", field: [],
   home: side("h", "Home"), away: side("a", "Away"),
 });
-let me, sent, fail, navigate, game, details = null;
+let me, sent, fail, navigate, timer, game, details = null;
 page.search.q = { focus() {}, value: "" };
 const answers = {
-  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, standings: true, stats: true, logo: "https://a.espncdn.com/l.png" }] }),
+  leagues: () => ({ sports: [{ id: "soccer", name: "Soccer" }], leagues: [{ id: "l", name: "League", sport: "soccer", country: "", rank: 1, standings: true, stats: true, logo: "https://a.espncdn.com/l.png" }, { id: "p", name: "Pro", sport: "soccer", country: "", rank: 2, playoffs: true, logo: "" }] }),
   me: () => me,
   sync: () => ({ events: [match("next", "scheduled", now + 36e5), match("past", "finished", now - 864e5), match("today", "finished", now - 1), match("live", "live", now), match("old", "finished", now - 2 * 864e5)] }),
   league: () => ({ events: [match("past", "finished", now - 864e5), match("next", "scheduled", now + 36e5)], tables: [] }),
@@ -51,7 +51,7 @@ Object.assign(globalThis, {
     createElement: (t) => new Node(t), createElementNS: (_, t) => new Node(t), addEventListener() {},
   },
   location: { hash: "" }, matchMedia: () => ({ matches: false }), addEventListener(k, f) { if (k === "hashchange") navigate = f; }, scrollTo() {},
-  setInterval() {},
+  setInterval(f) { timer = f; },
   fetch: async (url, options) => {
     const path = url.replace("/api/v1/", "").split("?")[0];
     const reply = (status, body) => ({ ok: status === 200, status, json: async () => body });
@@ -269,6 +269,119 @@ test("a backup source has a visible link, only where its data is", async () => {
   await open("#/league/other");
   assert.deepEqual(credit(), ["https://sportscore.com/"]);
   [answers.league, answers.leaders] = good;
+});
+
+test("the places of a table have their colour and its meaning", async () => {
+  const good = answers.league;
+  const row = (id, color, zone) => ({ id, name: id, logo: "", values: ["1"], color, zone });
+  answers.league = () => ({ events: [], tables: [{ name: "T", columns: ["P"], rows: [row("a", "#81D6AC", "Champions League"), row("b", "#81D6AC", "Champions League"), row("c", "", ""), row("d", "#FF7F84", "Relegation")] }] });
+  await open("#/league/zones");
+  await open("#/league/l");
+  await tab(2);
+  const zones = page.main.all().filter((n) => n.attributes.class === "zone").map((n) => n.style.background);
+  assert.deepEqual(zones, ["#81D6AC", "#81D6AC", undefined, "#FF7F84", "#81D6AC", "#FF7F84"]);
+  assert.equal(page.main.text.match(/Champions League/g).length, 1);
+  answers.league = good;
+});
+
+test("the playoffs show each series, and its games", async () => {
+  const g = (id) => ({ ...match(id, "finished", now), source: "" });
+  const series = (games, note) => ({ home: side("h", "Home"), away: side("a", "Away"), wins: [4, 1], note, games });
+  answers.playoffs = () => ({ year: 2026, rounds: [{ name: "Finals", series: [series([g("g1"), g("")], "HOM wins series 4-1")] }, { name: "Play-In", series: [series([g("one")], "")] }] });
+  await open("#/league/po");
+  const tabs = page.tabs.children.map((n) => n.text.trim());
+  assert.ok(!tabs.includes("Playoffs"));
+  await open("#/league/p");
+  await tab(2);
+  await settle();
+  for (const text of [/Playoffs 2026/, /Finals/, /HOM wins series 4-1/, /Play-In/]) assert.match(page.main.text, text);
+  assert.equal(page.main.all().filter((n) => n.tag === "details").length, 1);
+  assert.deepEqual(page.main.all().map((n) => n.attributes.href).filter((x) => x?.startsWith("#/event/")), ["#/event/g1", "#/event/one"]);
+});
+
+test("a team has tabs, and links to its competitions", async () => {
+  const good = answers.team;
+  const row = (id) => ({ id, name: id, logo: "", values: ["42"], color: "", zone: "" });
+  answers.team = () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, leagues: ["l"], standings: true, stats: true,
+    events: [match("past", "finished", now - 864e5), match("next", "scheduled", now + 36e5)] });
+  answers["team/tables"] = () => ({ leagues: [{ league: "l", source: "", tables: [{ name: "Group B", columns: ["P"], rows: [row("h"), row("x")] }] }] });
+  answers["team/stats"] = () => ({ league: "l", groups: [{ name: "Offense", rows: [{ name: "Goals", value: "77" }] }], leaders: [{ name: "Assists", rows: [{ id: "", name: "Palmer", team: "", logo: "", value: "5" }] }] });
+  await open("#/team/h");
+  const hrefs = () => page.main.all().map((n) => n.attributes.href).filter(Boolean);
+  assert.deepEqual(page.tabs.children.map((n) => n.text.trim()), ["Matches", "Results", "Standings", "Statistics"]);
+  assert.ok(hrefs().includes("#/league/l"));
+  assert.ok(hrefs().includes("#/event/next") && !hrefs().includes("#/event/past"));
+  await tab(1);
+  assert.ok(hrefs().includes("#/event/past") && !hrefs().includes("#/event/next"));
+  await tab(2);
+  await settle();
+  assert.match(page.main.text, /League · Group B/);
+  assert.equal(page.main.all().filter((n) => n.attributes.class === "me").length, 1);
+  await tab(3);
+  await settle();
+  for (const text of [/Offense/, /77/, /Palmer/]) assert.match(page.main.text, text);
+  answers.team = good;
+  await open("#/team/player");
+  assert.deepEqual(page.tabs.children.map((n) => n.text.trim()), ["Matches", "Results"]);
+});
+
+test("a table marks only the favorites, and on a team page also that team", async () => {
+  const good = [answers.league, answers.team];
+  const row = (id) => ({ id, name: id || "Other", logo: "", values: ["1"], color: "", zone: "" });
+  const tables = [{ name: "T", columns: ["P"], rows: [row("rival"), row(""), row("x")] }];
+  answers.league = () => ({ events: [], tables });
+  answers.team = () => ({ team: { id: "rival", name: "Rival", logo: "", sport: "soccer" }, events: [], standings: true });
+  answers["team/tables"] = () => ({ leagues: [{ league: "l", source: "", tables }] });
+  const marked = () => page.main.all().filter((n) => n.attributes.class === "me").length;
+  await open("#/team/rival");
+  await tab(2);
+  await settle();
+  assert.equal(marked(), 1);
+  await open("#/league/other");
+  await open("#/league/l");
+  await tab(2);
+  assert.match(page.main.text, /rival/);
+  assert.equal(marked(), 0);
+  [answers.league, answers.team] = good;
+});
+
+test("an open page gets new scores, and a hidden one asks for nothing", async () => {
+  const good = [answers.league, answers.team];
+  let score = "0";
+  const live = () => ({ ...match("live", "live", now), home: { ...side("h", "Home"), score } });
+  answers.league = () => ({ events: [live()], tables: [] });
+  answers.team = () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, events: [live()] });
+  const shown = () => page.main.all().find((n) => n.attributes.class === "live" && n.tag === "b").text;
+  for (const hash of ["#/league/fresh", "#/team/fresh"]) {
+    score = "0";
+    await open(hash);
+    assert.equal(shown(), "0");
+    score = "3";
+    document.hidden = true;
+    timer();
+    await settle();
+    assert.equal(shown(), "0");
+    document.hidden = false;
+    timer();
+    await settle();
+    assert.equal(shown(), "3", hash);
+  }
+  [answers.league, answers.team] = good;
+});
+
+test("the games of a series stay open after new scores", async () => {
+  await open("#/league/p");
+  await tab(2);
+  await settle();
+  const box = () => page.main.all().find((n) => n.tag === "details");
+  box().listeners.toggle({ target: { open: true } });
+  timer();
+  await settle();
+  assert.equal(box().attributes.open ?? box().open, "");
+  box().listeners.toggle({ target: { open: false } });
+  timer();
+  await settle();
+  assert.equal(box().attributes.open, undefined);
 });
 
 test("the statistics show an error, and the next try can work", async () => {

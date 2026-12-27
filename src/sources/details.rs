@@ -172,6 +172,9 @@ pub struct Row {
     pub values: Vec<String>,
     /// The colour of a place, for example for the Champions League
     pub color: String,
+    /// What the colour says: `Champions League`, `Relegation`
+    #[serde(default)]
+    pub zone: String,
 }
 
 pub fn standings(league: &crate::catalog::League, root: &Value) -> Vec<Table> {
@@ -184,7 +187,45 @@ pub fn standings(league: &crate::catalog::League, root: &Value) -> Vec<Table> {
     };
     let mut out = Vec::new();
     tables(league, root, wanted, &mut out);
+    for t in &mut out {
+        playoff_places(league.id, &mut t.rows);
+    }
     out
+}
+
+/// `##B5E7CE` is also in ESPN's data.
+pub fn color(c: &str) -> String {
+    let c = c.trim_start_matches('#');
+    if c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("#{c}")
+    } else {
+        String::new()
+    }
+}
+
+/// ESPN has no colours for these leagues. The tables are in the order of the playoffs, one for
+/// each conference.
+fn playoff_places(league: &str, rows: &mut [Row]) {
+    let (direct, play_in) = match league {
+        "football/nfl" => (7, 0),
+        "basketball/nba" => (6, 4),
+        "hockey/nhl" => (8, 0),
+        "baseball/mlb" => (6, 0),
+        _ => return,
+    };
+    // A table of a division has fewer teams, and then the place says nothing.
+    if rows.len() < 12 || rows.iter().any(|r| !r.zone.is_empty()) {
+        return;
+    }
+    for (i, r) in rows.iter_mut().enumerate().take(direct + play_in) {
+        let (color, zone) = if i < direct {
+            ("#81D6AC", "Playoffs")
+        } else {
+            ("#F5B041", "Play-In")
+        };
+        r.color = color.into();
+        r.zone = zone.into();
+    }
 }
 
 fn tables(league: &crate::catalog::League, v: &Value, wanted: &[&str], out: &mut Vec<Table>) {
@@ -222,7 +263,8 @@ fn tables(league: &crate::catalog::League, v: &Value, wanted: &[&str], out: &mut
                 name: text(who, "/displayName"),
                 logo: logo.into_iter().find(|l| !l.is_empty()).unwrap_or_default(),
                 values: columns.iter().map(|c| stat(c)).collect(),
-                color: text(e, "/note/color"),
+                color: color(&text(e, "/note/color")),
+                zone: text(e, "/note/description"),
             };
             (place.unwrap_or(i64::MAX), row)
         })
@@ -322,6 +364,8 @@ fn leader_value(sport: &str, category: &str, l: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::catalog;
 
@@ -454,5 +498,43 @@ mod tests {
             ("16", "37")
         );
         assert_eq!(t.rows[2].name, "Brighton & Hove Albion");
+    }
+
+    #[test]
+    fn the_colours_of_the_places() {
+        assert_eq!(color("##B5E7CE"), "#B5E7CE");
+        assert_eq!(color("#81D6AC"), "#81D6AC");
+        for bad in ["", "red", "#12", "#12345g", "url(x)"] {
+            assert_eq!(color(bad), "", "{bad}");
+        }
+        let root = |n: usize, note: bool| {
+            let team = |i: usize| {
+                let note = if note {
+                    json!({"color": "#FF7F84", "description": "Relegation"})
+                } else {
+                    json!(null)
+                };
+                json!({"team": {"id": i.to_string(), "displayName": "T"}, "note": note, "stats": [{"name": "playoffSeed", "displayValue": (n - i).to_string()}]})
+            };
+            json!({"children": [{"name": "East", "standings": {"entries": (0..n).map(team).collect::<Vec<_>>()}}]})
+        };
+        let zones = |league: &str, root: Value| {
+            let l = crate::catalog::league(league).unwrap();
+            let t = standings(&l, &root).remove(0);
+            t.rows
+                .into_iter()
+                .map(|r| r.zone)
+                .filter(|z| !z.is_empty())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(zones("football/nfl", root(16, false)).len(), 7);
+        let nba = zones("basketball/nba", root(15, false));
+        assert_eq!(
+            (nba.len(), nba[5].as_str(), nba[6].as_str()),
+            (10, "Playoffs", "Play-In")
+        );
+        assert!(zones("hockey/nhl", root(8, false)).is_empty(), "a division");
+        assert!(zones("basketball/wnba", root(15, false)).is_empty());
+        assert_eq!(zones("soccer/eng.1", root(3, true)), ["Relegation"; 3]);
     }
 }

@@ -9,6 +9,7 @@ import android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
 import android.provider.Settings.EXTRA_APP_PACKAGE
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.toColorInt
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -65,16 +69,21 @@ import app.keascore.android.BuildConfig
 import app.keascore.core.Api
 import app.keascore.core.Details
 import app.keascore.core.Event
+import app.keascore.core.FactGroup
 import app.keascore.core.Follow
 import app.keascore.core.Leaders
+import app.keascore.core.League
 import app.keascore.core.LeagueTab
 import app.keascore.core.LocalState
 import app.keascore.core.Planner
+import app.keascore.core.Series
 import app.keascore.core.Settings
 import app.keascore.core.Side
 import app.keascore.core.Sport
 import app.keascore.core.Status
 import app.keascore.core.Table
+import app.keascore.core.tableName
+import app.keascore.core.teamTabs
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
@@ -201,6 +210,16 @@ fun FavoritesScreen(state: LocalState, model: AppModel) {
 
 @Composable
 private fun FavoriteMatches(state: LocalState, model: AppModel) {
+    // The live connection is only for favorites with their bell on. Here, all scores must be new.
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                model.sync().join()
+                delay(30_000)
+            }
+        }
+    }
     val today = today()
     // Older results, and matches that do not take place, are not in this list.
     val all = state.events.values.filter {
@@ -297,33 +316,26 @@ fun CompetitionsScreen(state: LocalState, model: AppModel) {
     }
 }
 
-private fun LazyListScope.nextAndPast(state: LocalState, model: AppModel, events: List<Event>) {
-    val next = events.filter { it.status == Status.LIVE || it.status == Status.SCHEDULED }.take(40)
-    val past = events.filter { it.status != Status.LIVE && it.status != Status.SCHEDULED }.reversed().take(20)
-    if (next.isNotEmpty()) item { Heading("Next") }
-    leagueCards(state, model, next, withDay = true)
-    if (past.isNotEmpty()) item { Heading("Results") }
-    leagueCards(state, model, past, withDay = true)
-}
-
 @Composable
 fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
     val league = state.league(id)
-    val loaded = load(model, id) { it.league(id) }
+    val loaded = load(model, id, every = 30_000) { it.league(id) }
     var tab by rememberSaveable(id) { mutableStateOf(LeagueTab.MATCHES) }
     val tabs = league.tabs
     TopBar(model, tabs.map { it.title to 0 }, tabs.indexOf(tab)) { tab = tabs[it] }
     // Only for its own tab: the source needs some seconds.
     val stats = if (tab == LeagueTab.STATS) load(model, id) { it.leaders(id) } else null
+    val playoffs = if (tab == LeagueTab.PLAYOFFS) load(model, id, every = 30_000) { it.playoffs(id) } else null
     val events = loaded.value?.events ?: state.events.values.filter { it.league == id }.sortedBy { it.start }
     val open = events.filter { it.status == Status.LIVE || it.status == Status.SCHEDULED }
     val credit = when (tab) {
         LeagueTab.STANDINGS -> listOf(loaded.value?.source.orEmpty())
         LeagueTab.STATS -> listOf(stats?.value?.source.orEmpty())
+        LeagueTab.PLAYOFFS -> playoffs?.value?.rounds.orEmpty().flatMap { it.series }.flatMap { it.games }.map { it.source }
         else -> events.map { it.source }
     }
     Page(credit) {
-        problem(loaded.error ?: stats?.error)
+        problem(loaded.error ?: stats?.error ?: playoffs?.error)
         item { Card { LeagueHeader(state, league, model, link = false) } }
         when (tab) {
             LeagueTab.MATCHES -> days(model, open.take(100), "No matches in the calendar now.".takeIf { loaded.value != null })
@@ -334,6 +346,17 @@ fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
                 val tables = loaded.value?.tables
                 if (tables?.isEmpty() == true) item { Empty("No standings now.") }
                 tables.orEmpty().forEach { table(state, model, it) }
+            }
+
+            LeagueTab.PLAYOFFS -> {
+                val all = playoffs?.value
+                if (all == null && playoffs?.error == null) item { Empty("Loading…") }
+                if (all?.rounds?.isEmpty() == true) item { Empty("No playoffs now.") }
+                if (all?.rounds?.isNotEmpty() == true) item { Heading("Playoffs ${all.year}") }
+                all?.rounds.orEmpty().forEach { round ->
+                    item { Text(round.name, Modifier.padding(start = 6.dp), color = Kea.colors.dim, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    items(round.series) { SeriesCard(it, model) }
+                }
             }
 
             LeagueTab.STATS -> {
@@ -362,8 +385,46 @@ private fun LazyListScope.days(model: AppModel, events: List<Event>, none: Strin
     }
 }
 
-private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table) {
-    item { Heading(t.name) }
+/** The 2 teams with their games won. A touch shows the games. */
+@Composable
+private fun SeriesCard(s: Series, model: AppModel) = Card {
+    val single = s.games.singleOrNull()
+    if (single != null) {
+        EventRow(single, withDay = true) { model.open(Screen.EventPage(single.id)) }
+        return@Card
+    }
+    var open by rememberSaveable(s.home.id, s.away.id) { mutableStateOf(false) }
+    val over = Regex("\\bwins?\\b").containsMatchIn(s.note)
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Hide the games" else "Show the games") { open = !open }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        listOf(s.home to 0, s.away to 1).forEach { (team, i) ->
+            val wins = s.wins.getOrElse(i) { 0 }
+            val color = if (over && wins < s.wins.getOrElse(1 - i) { 0 }) Kea.colors.dim else Kea.colors.text
+            Row(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Logo(team.logo, team.name, 18.dp)
+                Text(team.name, Modifier.weight(1f), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$wins", color = color, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Text(s.note.ifEmpty { "${s.games.size} games" } + if (open) "  ▴" else "  ▾", color = Kea.colors.dim, fontSize = 12.sp)
+    }
+    if (open) {
+        s.games.forEach { g ->
+            Line()
+            EventRow(g, withDay = true) { model.open(Screen.EventPage(g.id)) }
+        }
+    }
+}
+
+/** The mark of a place in a table. */
+@Composable
+private fun Zone(color: String, modifier: Modifier) {
+    val c = runCatching { Color(color.toColorInt()) }.getOrDefault(Color.Transparent)
+    Box(modifier.background(c, RoundedCornerShape(2.dp)))
+}
+
+/** [mine]: the team of this page, which has the colour of a favorite. */
+private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table, title: String = t.name, mine: String = "") {
+    item { Heading(title) }
     item {
         Card {
             val width = if (t.columns.size > 5) 32 else 44
@@ -374,14 +435,26 @@ private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table) {
             t.rows.forEachIndexed { i, r ->
                 Line()
                 Row(
-                    Modifier.background(if (r.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
-                        .clickable(r.id.isNotEmpty()) { model.open(Screen.TeamPage(r.id)) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    Modifier.background(if (r.id in state.followIds || (r.id == mine && mine.isNotEmpty())) Kea.colors.accentSoft else Kea.colors.card)
+                        .clickable(r.id.isNotEmpty()) { model.open(Screen.TeamPage(r.id)) }.padding(end = 12.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${i + 1}", Modifier.width(26.dp), color = Kea.colors.dim, fontSize = 13.sp)
+                    Zone(r.color, Modifier.size(4.dp, 20.dp))
+                    Text("${i + 1}", Modifier.width(34.dp).padding(start = 8.dp), color = Kea.colors.dim, fontSize = 13.sp)
                     Logo(r.logo, r.name, 20.dp)
                     Text(r.name, Modifier.weight(1f).padding(start = 8.dp), color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                     r.values.forEachIndexed { n, v -> Cell(v, width, bold = n == r.values.lastIndex) }
+                }
+            }
+            if (t.zones.isNotEmpty()) {
+                Line()
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
+                    t.zones.forEach { (name, color) ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Zone(color, Modifier.size(10.dp))
+                            Text(name, color = Kea.colors.dim, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
@@ -400,7 +473,7 @@ private fun LazyListScope.leaders(model: AppModel, l: Leaders) {
                     Alignment.CenterVertically,
                 ) {
                     Text("${i + 1}", Modifier.width(22.dp), color = Kea.colors.dim, fontSize = 13.sp)
-                    Logo(r.logo, r.team.ifEmpty { r.name }, 24.dp)
+                    if (r.logo.isNotEmpty()) Logo(r.logo, r.team.ifEmpty { r.name }, 24.dp)
                     Column(Modifier.weight(1f)) {
                         Text(r.name, color = Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                         if (r.team.isNotEmpty()) Text(r.team, color = Kea.colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
@@ -414,27 +487,97 @@ private fun LazyListScope.leaders(model: AppModel, l: Leaders) {
 
 @Composable
 fun TeamScreen(state: LocalState, model: AppModel, id: String) {
-    val loaded = load(model, id) { it.team(id) }
+    val loaded = load(model, id, every = 30_000) { it.team(id) }
     val follow = state.follows.find { it.id == id }
     val team = loaded.value?.team
     val name = team?.name ?: follow?.name.orEmpty()
-    TopBar(model, listOf(name to 0), 0)
+    var tab by rememberSaveable(id) { mutableStateOf(LeagueTab.MATCHES) }
+    // Before the answer, a saved tab must stay.
+    val tabs = loaded.value?.tabs ?: (teamTabs(standings = false, stats = false) + tab).distinct()
+    TopBar(model, tabs.map { it.title to 0 }, tabs.indexOf(tab)) { tab = tabs[it] }
+    val tables = if (tab == LeagueTab.STANDINGS) load(model, id) { it.teamTables(id) } else null
+    val stats = if (tab == LeagueTab.STATS) load(model, id) { it.teamStats(id) } else null
     val events = loaded.value?.events ?: state.events.values.filter { it.isFollowed(setOf(id)) }.sortedBy { it.start }
-    Page(events.map { it.source }) {
+    val credit = when (tab) {
+        LeagueTab.STANDINGS -> tables?.value?.leagues.orEmpty().map { it.source }
+        LeagueTab.STATS -> emptyList()
+        else -> events.map { it.source }
+    }
+    Page(credit) {
         item {
             Card {
                 Row(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Logo(team?.logo ?: follow?.logo.orEmpty(), name, 48.dp)
-                    Text(name, Modifier.weight(1f), color = Kea.colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Logo(team?.logo ?: follow?.logo.orEmpty(), name, 44.dp)
+                    Text(name, Modifier.weight(1f), color = Kea.colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     FollowButtons(state, follow ?: Follow("team", id, name, team?.logo.orEmpty(), team?.sport.orEmpty()), model)
                 }
             }
         }
-        problem(loaded.error)
-        if (loaded.value != null && events.isEmpty()) item { Empty("No matches in the calendar now.") }
-        nextAndPast(state, model, events)
+        val leagues = loaded.value?.leagues.orEmpty().map(state::league)
+        if (leagues.isNotEmpty()) item { LeagueChips(leagues, model) }
+        problem(loaded.error ?: tables?.error ?: stats?.error)
+        val (open, past) = events.partition { it.status == Status.LIVE || it.status == Status.SCHEDULED }
+        when (tab) {
+            LeagueTab.MATCHES -> {
+                if (loaded.value != null && open.isEmpty()) item { Empty("No matches in the calendar now.") }
+                leagueCards(state, model, open.take(40), withDay = true)
+            }
+
+            LeagueTab.RESULTS -> {
+                if (loaded.value != null && past.isEmpty()) item { Empty("No results now.") }
+                leagueCards(state, model, past.reversed().take(40), withDay = true)
+            }
+
+            LeagueTab.STANDINGS -> {
+                val all = tables?.value?.leagues
+                if (all == null && tables?.error == null) item { Empty("Loading…") }
+                if (all?.isEmpty() == true) item { Empty("No standings now.") }
+                all.orEmpty().forEach { l -> l.tables.forEach { table(state, model, it, tableName(state.league(l.league).name, it.name), mine = id) } }
+            }
+
+            LeagueTab.STATS -> {
+                val all = stats?.value
+                if (all == null && stats?.error == null) item { Empty("Loading…") }
+                if (all != null && all.groups.isEmpty() && all.leaders.isEmpty()) item { Empty("No statistics now.") }
+                all?.groups.orEmpty().forEach { facts(it) }
+                all?.leaders.orEmpty().forEach { leaders(model, it) }
+            }
+
+            LeagueTab.PLAYOFFS -> Unit // only for a competition
+        }
     }
 }
+
+private fun LazyListScope.facts(g: FactGroup) {
+    item { Heading(g.name) }
+    item {
+        Card {
+            g.rows.forEachIndexed { i, r ->
+                if (i > 0) Line()
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+                    Text(r.name, Modifier.weight(1f), color = Kea.colors.text)
+                    Text(r.value, color = Kea.colors.text, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+/** The competitions of a team. */
+@Composable
+private fun LeagueChips(leagues: List<League>, model: AppModel) =
+    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        leagues.forEach { l ->
+            Row(
+                Modifier.clip(CircleShape).background(Kea.colors.chip).clickable { model.open(Screen.LeaguePage(l.id)) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                Arrangement.spacedBy(6.dp),
+                Alignment.CenterVertically,
+            ) {
+                LeagueLogo(l, 18.dp)
+                Text(l.name, color = Kea.colors.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            }
+        }
+    }
 
 @Composable
 fun SearchScreen(state: LocalState, model: AppModel, text: String) {
@@ -469,7 +612,9 @@ fun SearchScreen(state: LocalState, model: AppModel, text: String) {
 @Composable
 fun EventScreen(state: LocalState, model: AppModel, id: String) {
     val loaded = load(model, id, every = 30_000) { it.event(id) }
-    val e = loaded.value?.event ?: state.events[id]
+    // The live connection can be faster than this page, but it has only the first 10 of a race or a golf tournament.
+    val full = loaded.value?.event
+    val e = if (full?.field?.isNotEmpty() == true) full else listOfNotNull(full, state.events[id]).maxByOrNull { it.seq }
     TopBar(model, listOf((e?.let { state.league(it.league).name } ?: "Event") to 0), 0) { e?.let { model.open(Screen.LeaguePage(it.league)) } }
     if (e == null) {
         Page { if (loaded.error != null) problem(loaded.error) else item { Empty("Loading…") } }
@@ -478,7 +623,8 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
     val details = if (e.kind == "match" && e.sport != "tennis") load(model, id, e.status, e.clock) { it.details(id) }.value?.details else null
     Page(listOf(e.source)) {
         problem(loaded.error)
-        item { Score(e, model) }
+        val old = loaded.value == null && loaded.error == null && e.status != Status.FINISHED
+        item { Score(e, model, if (old) "Updating…" else "") }
         val weekend = loaded.value?.weekend.orEmpty()
         if (weekend.size > 1) {
             item { Heading("Weekend") }
@@ -537,7 +683,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
 }
 
 @Composable
-private fun Score(e: Event, model: AppModel) = Card {
+private fun Score(e: Event, model: AppModel, note: String) = Card {
     val (home, away) = e.home to e.away
     val below = if (e.status == Status.SCHEDULED) (if (e.tbd == null) clock(e.start) else "Time not known") else e.clock.ifEmpty { if (e.status == Status.LIVE) "Live" else "Finished" }
     val color = if (e.isLiveNow) Kea.colors.live else Kea.colors.dim
@@ -555,6 +701,7 @@ private fun Score(e: Event, model: AppModel) = Card {
             val score = if (home.score.isEmpty()) "–" else "${home.score} - ${away.score}"
             Text(score, color = if (e.isLiveNow) Kea.colors.live else Kea.colors.text, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(below, color = color, textAlign = TextAlign.Center)
+            if (note.isNotEmpty()) Text(note, color = Kea.colors.dim, fontSize = 11.sp)
         }
         BigSide(away, Modifier.weight(1f), model)
     }
