@@ -26,7 +26,7 @@ data class KeaColors(
     val dim: Color,
     val accent: Color,
     val accentSoft: Color,
-    val favorite: Color,
+    val viewed: Color,
     val live: Color,
     val nav: Color,
     val navOn: Color,
@@ -39,14 +39,14 @@ data class KeaColors(
 private val Light = KeaColors(
     page = Color(0xFFEDF1F6), head = Color(0xFF374DF5), headDim = Color(0xB8FFFFFF), card = Color.White,
     card2 = Color(0xFFF2F5F9), line = Color(0xFFE3E8EF), text = Color(0xFF222226), dim = Color(0xFF6C6D7A),
-    accent = Color(0xFF374DF5), accentSoft = Color(0xFFE4E8FF), favorite = Color(0xFFFFF1C9), live = Color(0xFFD7263D), nav = Color.White,
+    accent = Color(0xFF374DF5), accentSoft = Color(0xFFE4E8FF), viewed = Color(0xFFFFF1C9), live = Color(0xFFD7263D), nav = Color.White,
     navOn = Color(0xFFE4E8FF), chip = Color.White, chipOn = Color(0xFF222226), chipOnText = Color.White, dark = false,
 )
 
 private val Dark = KeaColors(
     page = Color.Black, head = Color(0xFF262A31), headDim = Color(0xFFB6B9C1), card = Color(0xFF171C1F),
     card2 = Color(0xFF1F2529), line = Color(0xFF272D32), text = Color(0xFFEEF0F2), dim = Color(0xFF9A9EA6),
-    accent = Color(0xFF7B87FF), accentSoft = Color(0xFF303658), favorite = Color(0xFF40361A), live = Color(0xFFFF5A6A), nav = Color(0xFF262A31),
+    accent = Color(0xFF7B87FF), accentSoft = Color(0xFF303658), viewed = Color(0xFF40361A), live = Color(0xFFFF5A6A), nav = Color(0xFF262A31),
     navOn = Color(0xFF14181B), chip = Color(0xFF262A31), chipOn = Color(0xFFECEEF0), chipOnText = Color(0xFF16191C), dark = true,
 )
 

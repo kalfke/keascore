@@ -454,9 +454,9 @@ private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table, ti
                 Row(
                     Modifier.background(
                         if (r.id in teams) {
-                            Kea.colors.accentSoft
+                            Kea.colors.viewed
                         } else if (r.id in state.followIds) {
-                            Kea.colors.favorite
+                            Kea.colors.accentSoft
                         } else {
                             Kea.colors.card
                         },
@@ -695,7 +695,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
             }
             items(e.field) { x ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (x.id in state.followIds) Kea.colors.favorite else Kea.colors.card)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (x.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
                         .padding(start = 12.dp),
                     Arrangement.spacedBy(8.dp),
                     Alignment.CenterVertically,

@@ -274,7 +274,7 @@ async fn table(st: &AppState, l: &League) -> ApiResult<Sourced<Table>> {
     drop(inner);
     let ttl = if match_day { 10 * MINUTE } else { 6 * HOUR };
     let others = backup::tables(l, clock::today());
-    sourced(st, l, &format!("table5:{}", l.id), ttl, main, others).await
+    sourced(st, l, &format!("table6:{}", l.id), ttl, main, others).await
 }
 
 /// The playoffs that run or start soon, or else the last ones.

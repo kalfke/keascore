@@ -1234,7 +1234,7 @@ mod tests {
                 "Relegation"
             ]),
             [
-                is("Champions League league stage", "#1FA463"),
+                is("Champions League league stage", "#178A4C"),
                 is("Europa League league stage", "#2F7DF6"),
                 is("UEFA ECL Qualification", "#9B5DE5"),
                 is("", ""),
@@ -1249,9 +1249,9 @@ mod tests {
                 "Upgrade Play-offs：Quarter-finals"
             ]),
             [
-                is("Promotion", "#1FA463"),
-                is("Promotion Play-offs", "#2F7DF6"),
-                is("Promotion Play-offs", "#2F7DF6")
+                is("Promotion", "#178A4C"),
+                is("Promotion Play-offs", "#8EE05F"),
+                is("Promotion Play-offs", "#8EE05F")
             ]
         );
     }

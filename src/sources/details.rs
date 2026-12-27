@@ -241,7 +241,7 @@ fn clear_colors(tables: &mut [Table]) {
             continue;
         }
         r.color = match r.color.to_uppercase().as_str() {
-            FIRST => "#1FA463",
+            FIRST => "#178A4C",
             "#FF7F84" => "#D9303E",
             "#FEB4B5" => "#F59E0B",
             _ => {
@@ -252,7 +252,12 @@ fn clear_colors(tables: &mut [Table]) {
                     names.len() - 1
                 });
                 r.zone.clone_from(&names[at]);
-                OTHERS[at % OTHERS.len()]
+                let name = r.zone.to_lowercase();
+                if name.contains("promotion") && name.contains("play") {
+                    "#8EE05F" // next to the dark green of the promotion
+                } else {
+                    OTHERS[at % OTHERS.len()]
+                }
             }
         }
         .into();
@@ -814,12 +819,28 @@ mod tests {
         assert_eq!(
             colors,
             [
-                "#1FA463", "#2F7DF6", "#9B5DE5", "#12B5C9", "#9B5DE5", "", "#F59E0B", "#D9303E"
+                "#178A4C", "#2F7DF6", "#9B5DE5", "#12B5C9", "#9B5DE5", "", "#F59E0B", "#D9303E"
             ]
         );
         assert_eq!(
             t.rows[4].zone, "Europa League",
             "one name in the list below the table"
+        );
+
+        let mut t = [t];
+        let names = ["Promotion", "Promotion playoffs", "Promotion Playoffs"];
+        for (r, zone) in t[0].rows.iter_mut().zip(names) {
+            r.zone = zone.into();
+            r.color = if zone == "Promotion" { FIRST } else { SECOND }.into();
+        }
+        clear_colors(&mut t);
+        let first = t[0].rows[..3]
+            .iter()
+            .map(|r| (r.zone.as_str(), r.color.as_str()));
+        let playoffs = ("Promotion playoffs", "#8EE05F");
+        assert_eq!(
+            first.collect::<Vec<_>>(),
+            [("Promotion", "#178A4C"), playoffs, playoffs]
         );
     }
 

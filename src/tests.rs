@@ -1245,7 +1245,7 @@ async fn tables_and_statistics_have_a_backup() {
     s.get(stats).await;
     assert_eq!(log.lock().unwrap().len(), before);
     let db = &s.state.store.db;
-    let key = "cache:table5:soccer/eng.1";
+    let key = "cache:table6:soccer/eng.1";
     let mut kept: serde_json::Value = crate::db::get(db, key).await.unwrap().unwrap();
     kept["at"] = json!(now() - 21 * 60_000);
     crate::db::set(db, key, &kept).await.unwrap();
