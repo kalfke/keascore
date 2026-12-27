@@ -252,7 +252,7 @@ async fn table(st: &AppState, l: &League) -> ApiResult<Sourced<Table>> {
     drop(inner);
     let ttl = if match_day { 10 * MINUTE } else { 6 * HOUR };
     let others = backup::tables(l, clock::today());
-    sourced(st, l, &format!("table3:{}", l.id), ttl, main, others).await
+    sourced(st, l, &format!("table4:{}", l.id), ttl, main, others).await
 }
 
 /// The playoffs that run or start soon, or else the last ones.
@@ -478,7 +478,8 @@ fn stats_league(leagues: &[League]) -> Option<&League> {
         .or_else(|| leagues.iter().find(of_teams))
 }
 
-/// The tables that have this team. A cup without groups has none.
+/// The tables of the leagues of this team. A league with conferences has all its tables, with the
+/// ones of the team first. A cup has only the group of the team.
 async fn team_tables(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
     let mut out = Vec::new();
     let mut error = None;
@@ -486,8 +487,15 @@ async fn team_tables(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResu
     for l in leagues.iter().filter(|l| l.info().standings).take(5) {
         match table(&st, l).await {
             Ok(mut t) => {
-                t.list.retain(|t| t.rows.iter().any(|r| r.id == q.id));
-                if !t.list.is_empty() {
+                let has_team = |t: &Table| t.rows.iter().any(|r| r.id == q.id);
+                let found = t.list.iter().any(has_team);
+                // The tables of a backup have no views, and all of them together are too long.
+                if t.list.iter().any(|t| !t.view.is_empty()) {
+                    t.list.sort_by_key(|t| !has_team(t));
+                } else {
+                    t.list.retain(has_team);
+                }
+                if found {
                     out.push(json!({ "league": l.id, "tables": t.list, "source": t.source }));
                 }
             }

@@ -441,6 +441,7 @@ fn row(name: String, values: Vec<String>) -> Row {
 fn table(name: String, columns: &[&str], rows: Vec<Row>) -> Table {
     Table {
         name,
+        view: String::new(),
         columns: columns.iter().map(ToString::to_string).collect(),
         rows,
     }

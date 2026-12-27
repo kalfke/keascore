@@ -1,5 +1,5 @@
 import {
-  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, tableName, when,
+  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, tableName, tablesOf, when,
 } from "./view.js";
 
 const PATHS = {
@@ -413,7 +413,7 @@ const leagueTab = {
   },
   standings: (_, { tables, source }) => {
     if (tables.length) credits.add(source);
-    return tables.length ? tables.map((t) => standing(t)) : empty("No standings now.");
+    return tables.length ? leagueTables(tables) : empty("No standings now.");
   },
   playoffs: (id) => {
     const d = later(`playoffs?id=${encodeURIComponent(id)}`, () => comp.id === id && comp.tab === "playoffs");
@@ -427,6 +427,15 @@ const leagueTab = {
     return d.leaders.length ? d.leaders.map(best) : empty("No statistics now.");
   },
 };
+
+let view = "Conference";
+
+/** The tables of a league. An American one has a button for its conferences, its divisions and all teams. */
+function leagueTables(tables, team) {
+  const { views, shown, list } = tablesOf(tables, view);
+  return [views.length > 1 && chips(views.map((name) => ({ name, on: name === shown, go: () => ((view = name), show()) }))),
+    list.map((t) => standing(t, team))];
+}
 
 /** A table with the colour of each place, for example for the relegation, and what the colours say. */
 function standing(t, team) {
@@ -485,7 +494,7 @@ async function teamPage(id) {
     standings: () => {
       const d = later(`team/tables?id=${encodeURIComponent(id)}`, here("standings"));
       if (!d) return empty("Loading…");
-      return d.leagues.length ? d.leagues.map((l) => (credits.add(l.source), l.tables.map((t) => standing({ ...t, name: tableName(league(l.league).name, t.name) }, id)))) : empty("No standings now.");
+      return d.leagues.length ? d.leagues.map((l) => (credits.add(l.source), leagueTables(l.tables.map((t) => ({ ...t, name: tableName(league(l.league).name, t.name) })), id))) : empty("No standings now.");
     },
     stats: () => {
       const d = later(`team/stats?id=${encodeURIComponent(id)}`, here("stats"));

@@ -111,10 +111,11 @@ that match only and also shows its setting after the end. These matches follow t
 ### Pages of competitions and teams
 
 * **Standings**: a colour shows the places for a cup, the playoffs or the relegation. ESPN sends the colours for soccer;
-  for the NFL, NBA, NHL and MLB, they come from the number of places in the playoffs.
+  for the NFL, NBA, NHL and MLB, they come from the rules of the playoffs.
+  The NFL, NBA, WNBA, NHL, MLB and MLS have a button for the conferences, the divisions (if there are some) and all teams.
 * **Playoffs**: NFL, NBA, WNBA, MLB, NHL, MLS, college football and men's college basketball. From one month before the
   start, the page shows the new ones, and until then the last ones.
-* **A team** has its matches, results, competitions, the tables that contain it, and its statistics. ESPN has no
+* **A team** has its matches, results, competitions, the tables of its leagues (of a cup, only its group), and its statistics. ESPN has no
   statistics for soccer teams, so these come from the table and the players.
 
 ### Updates of the app

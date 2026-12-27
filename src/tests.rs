@@ -1147,7 +1147,7 @@ async fn tables_and_statistics_have_a_backup() {
     s.get(stats).await;
     assert_eq!(log.lock().unwrap().len(), before);
     let db = &s.state.store.db;
-    let key = "cache:table3:soccer/eng.1";
+    let key = "cache:table4:soccer/eng.1";
     let mut kept: serde_json::Value = crate::db::get(db, key).await.unwrap().unwrap();
     kept["at"] = json!(now() - 21 * 60_000);
     crate::db::set(db, key, &kept).await.unwrap();
@@ -1474,6 +1474,67 @@ async fn an_american_team_and_a_golf_player() {
         (&v["leagues"], &v["stats"]),
         (&json!(["golf/pga"]), &json!(false))
     );
+}
+
+/// The page of the Kraken had only the Western Conference.
+#[tokio::test]
+async fn an_american_team_has_all_tables_of_its_league() {
+    let s = Server::with_sources(|url| {
+        if !url.ends_with("hockey/nhl/standings?level=3") {
+            return (404, vec![]);
+        }
+        let table = |name: &str, id: &str| json!({"name": name, "standings": {"entries": [{"team": {"id": id, "displayName": id}, "stats": [{"abbreviation": "PTS", "displayValue": id}]}]}});
+        let v = json!({"children": [{"name": "East", "children": [table("Atlantic", "50")]}, {"name": "West", "children": [table("Central", "40"), table("Pacific", "30")]}]});
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    let mut e = game(
+        "espn:1",
+        ("hockey/nhl:30", ""),
+        ("hockey/nhl:50", ""),
+        Status::Scheduled,
+    );
+    e.league = "hockey/nhl".into();
+    e.start += 86_400_000;
+    s.put(e).await;
+    let v = s.get("/api/v1/team/tables?id=hockey/nhl:30").await;
+    let names = |view: &str| -> Vec<String> {
+        let all = v["leagues"][0]["tables"].as_array().unwrap().iter();
+        all.filter(|t| t["view"] == view)
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names("Conference"), ["West", "East"]);
+    assert_eq!(names("Division"), ["Pacific", "Atlantic", "Central"]);
+    assert_eq!(names("Overall"), ["NHL"]);
+}
+
+#[tokio::test]
+async fn a_backup_shows_only_the_table_of_the_team() {
+    let s = Server::with_sources(|url| {
+        if !url.contains("api-web.nhle.com") {
+            return (500, vec![]);
+        }
+        let team = |d: &str, n: &str| json!({"divisionName": d, "teamName": {"default": n}, "points": 9});
+        let v = json!({"standings": [team("Pacific", "Seattle Kraken"), team("Atlantic", "Boston Bruins")]});
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    let mut e = game(
+        "espn:1",
+        ("hockey/nhl:30", ""),
+        ("hockey/nhl:50", ""),
+        Status::Scheduled,
+    );
+    e.league = "hockey/nhl".into();
+    e.start += 86_400_000;
+    e.home.as_mut().unwrap().name = "Seattle Kraken".into();
+    e.away.as_mut().unwrap().name = "Boston Bruins".into();
+    s.put(e).await;
+    let v = s.get("/api/v1/team/tables?id=hockey/nhl:30").await;
+    let tables = v["leagues"][0]["tables"].as_array().unwrap();
+    assert_eq!(v["leagues"][0]["source"], "NHL");
+    assert_eq!((tables.len(), &tables[0]["name"]), (1, &json!("Pacific")));
 }
 
 /// The new season has no games yet, so the page shows the last one.

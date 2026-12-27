@@ -72,6 +72,14 @@ class ApiTest {
     }
 
     @Test
+    fun `the views of the tables`() {
+        val tables = listOf(Table("West", view = "Conference"), Table("East", view = "Conference"), Table("Pacific", view = "Division"))
+        assertEquals(listOf("Conference", "Division") to "Division", viewsOf(tables, "Division"))
+        assertEquals("Conference", viewsOf(tables, "").second)
+        assertEquals(emptyList<String>() to "", viewsOf(listOf(Table("Premier League")), "Division"))
+    }
+
+    @Test
     fun `playoffs and the tabs of a team`() = runBlocking {
         answer("""{"year":2026,"rounds":[{"name":"Finals","series":[{"home":{"id":"1","name":"A"},"away":{"id":"2","name":"B"},"wins":[4,1],"note":"A wins series 4-1","games":[{"id":""}]}]}]}""")
         val series = api.playoffs("basketball/nba").rounds[0].series[0]

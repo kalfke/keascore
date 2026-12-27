@@ -84,6 +84,7 @@ import app.keascore.core.Status
 import app.keascore.core.Table
 import app.keascore.core.tableName
 import app.keascore.core.teamTabs
+import app.keascore.core.viewsOf
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
@@ -320,6 +321,7 @@ fun CompetitionsScreen(state: LocalState, model: AppModel) {
 fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
     val league = state.league(id)
     val loaded = load(model, id, every = 30_000) { it.league(id) }
+    var view by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable(id) { mutableStateOf(LeagueTab.MATCHES) }
     val tabs = league.tabs
     TopBar(model, tabs.map { it.title to 0 }, tabs.indexOf(tab)) { tab = tabs[it] }
@@ -345,7 +347,7 @@ fun LeagueScreen(state: LocalState, model: AppModel, id: String) {
             LeagueTab.STANDINGS -> {
                 val tables = loaded.value?.tables
                 if (tables?.isEmpty() == true) item { Empty("No standings now.") }
-                tables.orEmpty().forEach { table(state, model, it) }
+                standings(state, model, tables.orEmpty(), view, { view = it })
             }
 
             LeagueTab.PLAYOFFS -> {
@@ -413,6 +415,21 @@ private fun SeriesCard(s: Series, model: AppModel) = Card {
             EventRow(g, withDay = true) { model.open(Screen.EventPage(g.id)) }
         }
     }
+}
+
+/** The tables of a league. An American one has a button for its conferences, its divisions and all teams. */
+private fun LazyListScope.standings(
+    state: LocalState,
+    model: AppModel,
+    tables: List<Table>,
+    view: String,
+    pick: (String) -> Unit,
+    title: (String) -> String = { it },
+    mine: String = "",
+) {
+    val (views, shown) = viewsOf(tables, view)
+    if (views.size > 1) item { Chips(views.map { it to (it == shown) }) { pick(views[it]) } }
+    tables.filter { it.view.isEmpty() || it.view == shown }.forEach { table(state, model, it, title(it.name), mine) }
 }
 
 /** The mark of a place in a table. */
@@ -491,6 +508,7 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
     val follow = state.follows.find { it.id == id }
     val team = loaded.value?.team
     val name = team?.name ?: follow?.name.orEmpty()
+    var view by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable(id) { mutableStateOf(LeagueTab.MATCHES) }
     // Before the answer, a saved tab must stay.
     val tabs = loaded.value?.tabs ?: (teamTabs(standings = false, stats = false) + tab).distinct()
@@ -532,7 +550,9 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
                 val all = tables?.value?.leagues
                 if (all == null && tables?.error == null) item { Empty("Loading…") }
                 if (all?.isEmpty() == true) item { Empty("No standings now.") }
-                all.orEmpty().forEach { l -> l.tables.forEach { table(state, model, it, tableName(state.league(l.league).name, it.name), mine = id) } }
+                all.orEmpty().forEach { l ->
+                    standings(state, model, l.tables, view, { view = it }, { tableName(state.league(l.league).name, it) }, mine = id)
+                }
             }
 
             LeagueTab.STATS -> {

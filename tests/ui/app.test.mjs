@@ -325,6 +325,33 @@ test("a team has tabs, and links to its competitions", async () => {
   assert.deepEqual(page.tabs.children.map((n) => n.text.trim()), ["Matches", "Results"]);
 });
 
+test("an American league has a button for each view of its tables", async () => {
+  const good = answers.league;
+  const table = (view, name) => ({ view, name, columns: ["W"], rows: [{ id: name, name: `Team ${name}`, logo: "", values: ["1"], color: "", zone: "" }] });
+  answers.league = () => ({ events: [], tables: [table("Conference", "East"), table("Conference", "West"), table("Division", "Pacific"), table("Overall", "NHL")] });
+  const titles = () => page.main.all().filter((n) => n.tag === "h2").map((n) => n.text);
+  const press = async (name) => {
+    page.main.all().find((n) => n.attributes.class === "chip" && n.text === name).listeners.click();
+    await settle();
+  };
+  await open("#/league/other");
+  await open("#/league/l");
+  await tab(2);
+  assert.deepEqual(titles(), ["East", "West"]);
+  await press("Division");
+  assert.deepEqual(titles(), ["Pacific"]);
+  await press("Overall");
+  assert.deepEqual(titles(), ["NHL"]);
+  // A league without this view starts with its first one.
+  answers.league = () => ({ events: [], tables: [table("League", "AL"), table("Division", "AL East")] });
+  await open("#/league/other");
+  await open("#/league/l");
+  await tab(2);
+  assert.deepEqual(titles(), ["AL"]);
+  await press("League");
+  answers.league = good;
+});
+
 test("a table marks only the favorites, and on a team page also that team", async () => {
   const good = [answers.league, answers.team];
   const row = (id) => ({ id, name: id || "Other", logo: "", values: ["1"], color: "", zone: "" });

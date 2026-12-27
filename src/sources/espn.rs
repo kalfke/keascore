@@ -52,7 +52,13 @@ pub fn summary_url(league: &str, event: &str) -> String {
 }
 
 pub fn standings_url(league: &str) -> String {
-    format!("https://site.api.espn.com/apis/v2/sports/{league}/standings")
+    // The level with the divisions. The conferences and the full league come from these.
+    let level = if super::details::has_views(league) {
+        "?level=3"
+    } else {
+        ""
+    };
+    format!("https://site.api.espn.com/apis/v2/sports/{league}/standings{level}")
 }
 
 /// The best players of the season. The other address of the American sports sends 13 MB.
@@ -479,6 +485,8 @@ pub fn teams(league: &League, root: &Value) -> Vec<Team> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::catalog;
 
@@ -599,11 +607,151 @@ mod tests {
             sport: "golf".into(),
             ..Default::default()
         };
-        let s = serde_json::json!({"period": 2, "type": {"name": "STATUS_PLAY_COMPLETE", "state": "post", "completed": false}});
+        let s = json!({"period": 2, "type": {"name": "STATUS_PLAY_COMPLETE", "state": "post", "completed": false}});
         set_status(&mut e, &s);
         assert_eq!(
             (e.status, e.paused, e.clock.as_str()),
             (Status::Live, true, "End of round 2")
+        );
+    }
+
+    #[test]
+    fn each_kind_of_incident() {
+        let kind = |d: Value| incident(&d, "1".into()).map(|i| i.kind).unwrap_or_default();
+        assert_eq!(kind(json!({"redCard": true})), "red");
+        assert_eq!(kind(json!({"yellowCard": true})), "yellow");
+        assert_eq!(
+            kind(json!({"scoringPlay": true, "ownGoal": true})),
+            "own_goal"
+        );
+        assert_eq!(
+            kind(json!({"scoringPlay": true, "penaltyKick": true})),
+            "penalty"
+        );
+        assert_eq!(kind(json!({"scoringPlay": true})), "goal");
+        assert_eq!(kind(json!({"penaltyKick": true})), "missed_penalty");
+        assert_eq!(kind(json!({"scoringPlay": true, "shootout": true})), "");
+        assert_eq!(kind(json!({})), "");
+        let home = |id: &str| {
+            incident(
+                &json!({"scoringPlay": true, "team": {"id": id}}),
+                "1".into(),
+            )
+            .unwrap()
+            .home
+        };
+        assert!(home("1") && !home("2"));
+    }
+
+    #[test]
+    fn a_shared_place_in_golf() {
+        let mut field: Vec<_> = ["-9", "-7", "-7", "-5", ""]
+            .map(|s| Entry {
+                score: s.into(),
+                pos: "x".into(),
+                ..Default::default()
+            })
+            .into();
+        rank_by_score(&mut field);
+        let places: Vec<_> = field.iter().map(|x| x.pos.as_str()).collect();
+        assert_eq!(places, ["1", "T2", "T2", "4", ""]);
+    }
+
+    #[test]
+    fn golf_starts_with_the_first_tee_time() {
+        let player = |tee: &str| json!({"id": "1", "status": {"teeTime": tee, "type": {"state": "pre"}, "position": {"displayName": "1"}}});
+        let e = json!({"id": "1", "date": "2026-07-02T04:00Z", "status": {"type": {"state": "pre"}}, "competitions": [
+            {"competitors": [player("2026-07-02T12:30Z"), player("2026-07-02T11:15Z")]}]});
+        let e = golf(&catalog::league("golf/pga").unwrap(), &e).unwrap();
+        assert_eq!((Some(e.start), e.tbd), (time("2026-07-02T11:15Z"), None));
+        assert_eq!(e.field[0].pos, "", "no places before the start");
+    }
+
+    #[test]
+    fn the_periods_and_a_cancelled_game() {
+        let game = |status: &str| {
+            let side = |which: &str| json!({"homeAway": which, "team": {"id": "1"}, "score": "7", "linescores": [{"value": "7.0"}, {"displayValue": "3"}]});
+            let e = json!({"id": "1", "date": "2026-12-26T18:00Z", "status": {"type": {"name": status}}, "competitions": [{"competitors": [side("home"), side("away")]}]});
+            event(&catalog::league("football/nfl").unwrap(), &e).remove(0)
+        };
+        let e = game("STATUS_CANCELED");
+        assert_eq!(
+            (e.status, e.clock.as_str()),
+            (Status::Cancelled, "Cancelled")
+        );
+        assert_eq!(e.home.unwrap().periods, ["7", "3"]);
+        assert_eq!(game("STATUS_POSTPONED").clock, "Postponed");
+    }
+
+    #[test]
+    fn the_sessions_of_a_race_weekend() {
+        let session = |kind: &str, state: &str, lap: i64| {
+            json!({"id": kind, "date": "2026-12-26T18:00Z", "type": {"abbreviation": kind},
+            "status": {"period": lap, "type": {"name": "STATUS_END_PERIOD", "state": state}}, "competitors": [{"id": "1", "athlete": {"displayName": "Driver"}}]})
+        };
+        let f1 = |all: &[Value]| {
+            event(
+                &catalog::league("racing/f1").unwrap(),
+                &json!({"name": "Grand Prix", "competitions": all}),
+            )
+        };
+        let all = f1(&[
+            session("SS", "post", 0),
+            session("SR", "in", 12),
+            session("Race", "pre", 0),
+            session("Test", "post", 0),
+        ]);
+        let names: Vec<_> = all
+            .iter()
+            .map(|e| (e.kind.as_str(), e.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("qualifying", "Sprint Qualifying"),
+                ("sprint", "Sprint"),
+                ("race", "Race"),
+                ("practice", "Test")
+            ]
+        );
+        assert_eq!((all[1].clock.as_str(), all[1].paused), ("Lap 12", false));
+        assert_eq!(
+            (all[1].field.len(), all[2].field.len()),
+            (1, 0),
+            "no order before the start"
+        );
+        assert_eq!(f1(&[session("Race", "pre", 0)])[0].name, "Grand Prix");
+    }
+
+    #[test]
+    fn tennis_without_the_other_lists_and_open_places() {
+        let m = |id: &str, home: &str, state: &str| {
+            json!({"id": id, "date": "2026-12-26T18:00Z", "status": {"type": {"state": state}}, "competitors": [
+            {"homeAway": "home", "id": "1", "athlete": {"displayName": home}}, {"homeAway": "away", "id": "2", "athlete": {"displayName": "B"}}]})
+        };
+        let e = json!({"groupings": [
+            {"grouping": {"slug": "mens-singles"}, "competitions": [m("1", "A", "pre")]},
+            {"grouping": {"slug": "womens-singles"}, "competitions": [m("2", "C", "pre"), m("3", "TBD", "pre"), m("4", "", "pre"), {"id": "5"}, {"id": "6", "date": "2026-12-26T18:00Z"}]}]});
+        let names = |l: &str| -> Vec<String> {
+            let all = event(&catalog::league(l).unwrap(), &e);
+            all.into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(names("tennis/atp"), ["A - B"]);
+        assert_eq!(names("tennis/wta"), ["C - B"]);
+    }
+
+    #[test]
+    fn the_list_of_teams() {
+        let root = json!({"sports": [{"leagues": [{"teams": [{"team": {"id": "124292", "displayName": "Seattle Kraken", "abbreviation": "SEA", "logos": [{"href": "l"}]}}]}]}]});
+        let t = teams(&catalog::league("hockey/nhl").unwrap(), &root).remove(0);
+        assert_eq!(
+            (
+                t.name.as_str(),
+                t.short.as_str(),
+                t.logo.as_str(),
+                t.league.as_str()
+            ),
+            ("Seattle Kraken", "SEA", "l", "hockey/nhl")
         );
     }
 }

@@ -160,6 +160,9 @@ pub fn details(root: &Value) -> Details {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Table {
     pub name: String,
+    /// The view that shows it: `Conference`, `Division` or `Overall`. Empty: always
+    #[serde(default)]
+    pub view: String,
     pub columns: Vec<String>,
     pub rows: Vec<Row>,
 }
@@ -185,12 +188,154 @@ pub fn standings(league: &crate::catalog::League, root: &Value) -> Vec<Table> {
         "football" => &["W", "L", "T", "PCT", "DIFF"],
         _ => &["W", "L", "PCT", "GB", "STRK"],
     };
-    let mut out = Vec::new();
-    tables(league, root, wanted, &mut out);
-    for t in &mut out {
-        playoff_places(league.id, &mut t.rows);
+    // One list for all tables: at the start of a season, a team can have fewer values.
+    let columns: Vec<&str> = wanted
+        .iter()
+        .filter(|c| has_column(root, c))
+        .copied()
+        .collect();
+    if has_views(league.id) {
+        return views(league, root, &columns);
     }
+    let mut out = Vec::new();
+    tables(league, root, &columns, &mut out);
+    out.into_iter().map(|t| t.0).collect()
+}
+
+/// These leagues have conferences, and most of them have divisions. The conferences of college
+/// football are more like leagues of their own.
+pub fn has_views(league: &str) -> bool {
+    matches!(
+        league,
+        "football/nfl"
+            | "basketball/nba"
+            | "basketball/wnba"
+            | "hockey/nhl"
+            | "baseball/mlb"
+            | "soccer/usa.1"
+    )
+}
+
+/// The conferences, the divisions and the full league, all from the smallest tables.
+fn views(league: &crate::catalog::League, root: &Value, columns: &[&str]) -> Vec<Table> {
+    let names: Vec<String> = columns.iter().map(ToString::to_string).collect();
+    let conference = if league.sport == "baseball" {
+        "League"
+    } else {
+        "Conference"
+    };
+    let (mut conferences, mut divisions) = (Vec::new(), Vec::new());
+    for c in list(root, "/children") {
+        let mut parts = Vec::new();
+        tables(league, c, columns, &mut parts);
+        if parts.is_empty() {
+            continue;
+        }
+        let mut rows: Vec<(i64, Row)> = parts
+            .iter()
+            .flat_map(|(t, places)| places.iter().copied().zip(t.rows.iter().cloned()))
+            .collect();
+        rows.sort_by_key(|r| r.0);
+        let mut rows: Vec<Row> = rows.into_iter().map(|r| r.1).collect();
+        let has_divisions = !list(c, "/children").is_empty();
+        if league.id == "hockey/nhl" && has_divisions {
+            nhl_places(&parts, &mut rows);
+        } else {
+            playoff_places(league.id, &mut rows);
+        }
+        if has_divisions {
+            for (mut t, _) in parts {
+                // A place in the playoffs is that of the conference.
+                for r in &mut t.rows {
+                    if let Some(same) = rows.iter().find(|x| x.id == r.id) {
+                        r.clone_from(same);
+                    }
+                }
+                t.view = "Division".into();
+                divisions.push(t);
+            }
+        }
+        conferences.push(Table {
+            name: text(c, "/name"),
+            view: conference.into(),
+            columns: names.clone(),
+            rows,
+        });
+    }
+    if conferences.is_empty() {
+        return vec![];
+    }
+    let mut rows: Vec<Row> = conferences.iter().flat_map(|t| t.rows.clone()).collect();
+    rows.sort_by_cached_key(|r| {
+        let n = |name: &str| number(&names, r, name);
+        let games = if league.sport == "hockey" { n("GP") } else { 0 };
+        (
+            -(n("PTS") + n("P") + n("PCT")),
+            games,
+            -n("W"),
+            -(n("GD") + n("DIFF")),
+        )
+    });
+    if league.id == "basketball/wnba" {
+        // The best 8 of the full league
+        mark(&mut rows, 8, 0);
+    }
+    let overall = Table {
+        name: league.name.into(),
+        view: "Overall".into(),
+        columns: names,
+        rows,
+    };
+    let mut out = conferences;
+    out.append(&mut divisions);
+    out.push(overall);
+    out.iter_mut().for_each(games_behind);
     out
+}
+
+/// The first 3 of each division, and the best 2 of the others in the conference
+fn nhl_places(divisions: &[(Table, Vec<i64>)], conference: &mut [Row]) {
+    let direct: Vec<&str> = divisions
+        .iter()
+        .flat_map(|d| d.0.rows.iter().take(3))
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut wild_cards = 2;
+    for r in conference {
+        let (color, zone) = if direct.contains(&r.id.as_str()) {
+            ("#81D6AC", "Playoffs")
+        } else if wild_cards > 0 {
+            wild_cards -= 1;
+            ("#F5B041", "Wild Card")
+        } else {
+            continue;
+        };
+        r.color = color.into();
+        r.zone = zone.into();
+    }
+}
+
+/// A value of a row, in thousandths; 0 if it is not there.
+fn number(columns: &[String], r: &Row, name: &str) -> i64 {
+    let at = columns.iter().position(|c| c == name);
+    let value = at.and_then(|i| r.values.get(i)?.parse::<f64>().ok());
+    (value.unwrap_or(0.0) * 1000.0).round() as i64
+}
+
+/// ESPN's number is for the conference only. Each table has its own first team.
+fn games_behind(t: &mut Table) {
+    let Some(at) = t.columns.iter().position(|c| c == "GB") else {
+        return;
+    };
+    let ahead = |r: &Row| number(&t.columns, r, "W") - number(&t.columns, r, "L");
+    let best = t.rows.iter().map(ahead).max().unwrap_or(0);
+    let all: Vec<i64> = t.rows.iter().map(|r| best - ahead(r)).collect();
+    for (r, n) in t.rows.iter_mut().zip(all) {
+        r.values[at] = match n {
+            0 => "-".into(),
+            n => (n as f64 / 2000.0).to_string(),
+        };
+    }
 }
 
 /// `##B5E7CE` is also in ESPN's data.
@@ -217,6 +362,10 @@ fn playoff_places(league: &str, rows: &mut [Row]) {
     if rows.len() < 12 || rows.iter().any(|r| !r.zone.is_empty()) {
         return;
     }
+    mark(rows, direct, play_in);
+}
+
+fn mark(rows: &mut [Row], direct: usize, play_in: usize) {
     for (i, r) in rows.iter_mut().enumerate().take(direct + play_in) {
         let (color, zone) = if i < direct {
             ("#81D6AC", "Playoffs")
@@ -228,18 +377,27 @@ fn playoff_places(league: &str, rows: &mut [Row]) {
     }
 }
 
-fn tables(league: &crate::catalog::League, v: &Value, wanted: &[&str], out: &mut Vec<Table>) {
+/// A team of one of the tables has this value.
+fn has_column(v: &Value, name: &str) -> bool {
+    let of_team = |e: &Value| list(e, "/stats").iter().any(|s| s["abbreviation"] == name);
+    list(v, "/standings/entries").iter().any(of_team)
+        || list(v, "/children").iter().any(|c| has_column(c, name))
+}
+
+/// All tables, with the place of each row.
+fn tables(
+    league: &crate::catalog::League,
+    v: &Value,
+    columns: &[&str],
+    out: &mut Vec<(Table, Vec<i64>)>,
+) {
     for child in list(v, "/children") {
-        tables(league, child, wanted, out);
+        tables(league, child, columns, out);
     }
     let entries = list(v, "/standings/entries");
-    let Some(first) = entries.first() else { return };
-    let has = |c: &&&str| {
-        list(first, "/stats")
-            .iter()
-            .any(|s| s["abbreviation"] == **c)
-    };
-    let columns: Vec<&str> = wanted.iter().filter(has).copied().collect();
+    if entries.is_empty() {
+        return;
+    }
     let mut rows: Vec<(i64, Row)> = entries
         .iter()
         .map(|e| {
@@ -270,11 +428,14 @@ fn tables(league: &crate::catalog::League, v: &Value, wanted: &[&str], out: &mut
         })
         .collect();
     rows.sort_by_key(|r| r.0);
-    out.push(Table {
+    let (places, rows) = rows.into_iter().unzip();
+    let table = Table {
         name: text(v, "/name"),
-        columns: columns.into_iter().map(str::to_owned).collect(),
-        rows: rows.into_iter().map(|r| r.1).collect(),
-    });
+        view: String::new(),
+        columns: columns.iter().map(ToString::to_string).collect(),
+        rows,
+    };
+    out.push((table, places));
 }
 
 /// One list of the best players, for example "Goals"
@@ -501,6 +662,120 @@ mod tests {
     }
 
     #[test]
+    fn the_views_of_an_american_league() {
+        // (team, seed, wins, losses)
+        type Team = (&'static str, u32, u32, u32);
+        let division = |name: &str, teams: &[Team]| {
+            let entries: Vec<_> = teams
+                .iter()
+                .map(|(id, seed, w, l)| {
+                    let pct = f64::from(*w) / f64::from(w + l);
+                    let stat = |name: &str, v: String| json!({"abbreviation": name, "displayValue": v});
+                    json!({"team": {"id": id, "displayName": id}, "stats": [
+                        {"name": "playoffSeed", "displayValue": seed.to_string()},
+                        stat("W", w.to_string()), stat("L", l.to_string()), stat("PCT", format!("{pct:.3}")), stat("GB", "99".into())]})
+                })
+                .collect();
+            json!({"name": name, "standings": {"entries": entries}})
+        };
+        let root = json!({"name": "National Basketball Association", "children": [
+            {"name": "East", "children": [
+                division("Atlantic", &[("a", 3, 8, 4), ("b", 1, 10, 2)]),
+                division("Central", &[("c", 2, 9, 4)])]},
+            {"name": "West", "children": [division("Pacific", &[("d", 2, 5, 5), ("e", 1, 11, 1)])]}]});
+        let show = |l: &str, root: &Value| -> Vec<String> {
+            let l = crate::catalog::league(l).unwrap();
+            standings(&l, root)
+                .iter()
+                .map(|t| {
+                    let gb = t.columns.iter().position(|c| c == "GB");
+                    let row = |r: &Row| format!("{} {}", r.name, gb.map_or("", |i| &r.values[i]));
+                    let rows: Vec<_> = t.rows.iter().map(row).collect();
+                    format!("{}/{}: {}", t.view, t.name, rows.join(", "))
+                })
+                .collect()
+        };
+        assert_eq!(
+            show("basketball/nba", &root),
+            [
+                "Conference/East: b -, c 1.5, a 2",
+                "Conference/West: e -, d 5",
+                "Division/Atlantic: b -, a 2",
+                "Division/Central: c -",
+                "Division/Pacific: e -, d 5",
+                "Overall/NBA: e -, b 1, c 2.5, a 3, d 5",
+            ]
+        );
+        assert!(show("baseball/mlb", &root)[0].starts_with("League/East"));
+        // Without divisions
+        let flat = json!({"children": [division("East", &[("a", 1, 3, 1)]), division("West", &[("b", 1, 4, 0)])]});
+        assert_eq!(
+            show("basketball/wnba", &flat),
+            [
+                "Conference/East: a -",
+                "Conference/West: b -",
+                "Overall/WNBA: b -, a 1"
+            ]
+        );
+        assert!(show("hockey/nhl", &json!({})).is_empty());
+    }
+
+    /// (team, seed), each with the same values
+    fn division(name: &str, teams: &[(&str, u32)], stats: &[&str]) -> Value {
+        let entry = |(id, seed): &(&str, u32)| {
+            let mut all = vec![json!({"name": "playoffSeed", "displayValue": seed.to_string()})];
+            all.extend(
+                stats
+                    .iter()
+                    .map(|s| json!({"abbreviation": s, "displayValue": "1"})),
+            );
+            json!({"team": {"id": id, "displayName": id}, "stats": all})
+        };
+        json!({"name": name, "standings": {"entries": teams.iter().map(entry).collect::<Vec<_>>()}})
+    }
+
+    #[test]
+    fn the_playoff_places_of_the_nhl_come_from_the_divisions() {
+        // The third of the Pacific has a place, although 9 teams are better.
+        let central = [("a", 1), ("b", 2), ("c", 3), ("d", 5), ("e", 6), ("f", 7)];
+        let pacific = [("t", 4), ("u", 8), ("v", 10), ("w", 11)];
+        let root = json!({"children": [
+            {"name": "Empty"},
+            {"name": "West", "children": [division("Central", &central, &["PTS"]), division("Pacific", &pacific, &["PTS"])]}]});
+        let all = standings(&crate::catalog::league("hockey/nhl").unwrap(), &root);
+        for (view, want) in [
+            ("Conference", "a+ b+ c+ t+ d? e? f u+ v+ w"),
+            ("Division", "a+ b+ c+ d? e? f t+ u+ v+ w"),
+        ] {
+            let rows = all.iter().filter(|t| t.view == view).flat_map(|t| &t.rows);
+            let mark = |r: &Row| match r.zone.as_str() {
+                "Playoffs" => "+",
+                "Wild Card" => "?",
+                _ => "",
+            };
+            let shown: Vec<_> = rows.map(|r| format!("{}{}", r.name, mark(r))).collect();
+            assert_eq!(shown.join(" "), want, "{view}");
+        }
+    }
+
+    #[test]
+    fn a_missing_value_does_not_move_the_others() {
+        let root = json!({"children": [{"name": "East", "children": [
+            division("One", &[("a", 1)], &["W", "L", "PCT", "GB", "STRK"]),
+            division("Two", &[("b", 2)], &["W"])]}]});
+        for t in standings(&crate::catalog::league("basketball/nba").unwrap(), &root) {
+            assert_eq!(t.columns, ["W", "L", "PCT", "GB", "STRK"]);
+            assert!(t.rows.iter().all(|r| r.values.len() == 5));
+            if let Some(b) = t.rows.iter().find(|r| r.id.ends_with('b')) {
+                assert_eq!(
+                    (&b.values[0], &b.values[2], &b.values[4]),
+                    (&"1".into(), &String::new(), &String::new())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_colours_of_the_places() {
         assert_eq!(color("##B5E7CE"), "#B5E7CE");
         assert_eq!(color("#81D6AC"), "#81D6AC");
@@ -533,7 +808,7 @@ mod tests {
             (nba.len(), nba[5].as_str(), nba[6].as_str()),
             (10, "Playoffs", "Play-In")
         );
-        assert!(zones("hockey/nhl", root(8, false)).is_empty(), "a division");
+        assert!(zones("hockey/nhl", root(8, false)).is_empty(), "too small");
         assert!(zones("basketball/wnba", root(15, false)).is_empty());
         assert_eq!(zones("soccer/eng.1", root(3, true)), ["Relegation"; 3]);
     }

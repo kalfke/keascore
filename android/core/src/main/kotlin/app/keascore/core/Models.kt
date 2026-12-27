@@ -299,7 +299,13 @@ data class TableRow(
 )
 
 @Serializable
-data class Table(val name: String = "", val columns: List<String> = emptyList(), val rows: List<TableRow> = emptyList()) {
+data class Table(
+    val name: String = "",
+    val columns: List<String> = emptyList(),
+    val rows: List<TableRow> = emptyList(),
+    /** The view that shows it: "Conference", "Division" or "Overall". Empty: always. */
+    val view: String = "",
+) {
     /** What the colours of the places say, in the order of the table. */
     val zones get() = rows.filter { it.zone.isNotEmpty() && it.color.isNotEmpty() }.associate { it.zone to it.color }
 }
@@ -356,4 +362,10 @@ fun tableName(league: String, table: String) = if (table.isEmpty()) {
     table
 } else {
     "$league · $table"
+}
+
+/** The views of the tables, and the one to show: [wanted], or else the first one. */
+fun viewsOf(tables: List<Table>, wanted: String): Pair<List<String>, String> {
+    val views = tables.map { it.view }.filter { it.isNotEmpty() }.distinct()
+    return views to if (wanted in views) wanted else views.firstOrNull().orEmpty()
 }

@@ -127,3 +127,10 @@ export const SETTINGS = [
 
 /** "Premier League · 2026-27 English Premier League" says it two times. */
 export const tableName = (league, table) => (!table || table.includes(league) ? table || league : `${league} · ${table}`);
+
+/** The views of the tables, the one to show, and its tables. A table without a view is always there. */
+export function tablesOf(tables, wanted) {
+  const views = [...new Set(tables.map((t) => t.view).filter(Boolean))];
+  const shown = views.includes(wanted) ? wanted : views[0];
+  return { views, shown, list: tables.filter((t) => !t.view || t.view === shown) };
+}
