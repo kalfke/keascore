@@ -447,6 +447,23 @@ pub struct LeagueInfo {
 }
 
 impl League {
+    /// Cups without groups, and friendly matches: they never have a table.
+    fn is_knockout(&self) -> bool {
+        matches!(
+            self.id,
+            "soccer/eng.fa"
+                | "soccer/eng.league_cup"
+                | "soccer/esp.copa_del_rey"
+                | "soccer/esp.super_cup"
+                | "soccer/ger.dfb_pokal"
+                | "soccer/ita.coppa_italia"
+                | "soccer/sco.tennents"
+                | "soccer/usa.open"
+                | "soccer/concacaf.champions"
+                | "soccer/fifa.friendly"
+        )
+    }
+
     pub fn info(&self) -> LeagueInfo {
         LeagueInfo {
             id: self.id,
@@ -462,7 +479,8 @@ impl League {
                 Source::SportsDb => "TheSportsDB",
             },
             standings: self.source == Source::Espn
-                && !matches!(self.sport, "golf" | "tennis" | "mma"),
+                && !matches!(self.sport, "golf" | "tennis" | "mma")
+                && !self.is_knockout(),
             playoffs: crate::sources::season::has_playoffs(self.id),
             stats: self.source == Source::Espn
                 && (self.id == "golf/pga"

@@ -474,6 +474,102 @@ async fn events_without_live_data_follow_the_clock() {
 }
 
 #[tokio::test]
+async fn search_shows_the_large_leagues_and_full_words_first() {
+    let s = Server::new().await;
+    let team = |id: &str, name: &str, league: &str| crate::model::Team {
+        id: id.into(),
+        name: name.into(),
+        league: league.into(),
+        ..Default::default()
+    };
+    let teams = vec![
+        team("1", "Troy Vikings", "football/college-football"),
+        team("2", "Sacramento Kings", "basketball/nba"),
+        team("3", "My Kings", "football/college-football"),
+        team("4", "Kings", "football/college-football"),
+        team("5", "Minnesota Vikings", "football/nfl"),
+        team("6", "Old Kings", "no/league"),
+    ];
+    s.state.store.add_teams(teams).await.unwrap();
+    let v = s.get("/api/v1/search?q=kings").await;
+    let ids: Vec<_> = v["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["4", "2", "6", "3", "5", "1"]);
+    let (status, _) = s.call("GET", "/api/v1/search?q=k", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// The answer of one week must not remove the games of the others.
+#[tokio::test]
+async fn college_football_is_read_by_week() {
+    let day = 86_400_000;
+    let start = now() + 10 * day;
+    let s = Server::with_sources(move |url| {
+        let g = |id: &str, at: i64| {
+            let at = jiff::Timestamp::from_millisecond(at).unwrap().to_string();
+            let side = |which: &str| json!({"homeAway": which, "team": {"id": which, "displayName": which}});
+            json!({"id": id, "date": at, "status": {"type": {"state": "pre"}}, "competitions": [{"date": at, "competitors": [side("home"), side("away")]}]})
+        };
+        let events = match url {
+            u if u.contains("week=6&") => vec![g("1", start), g("2", start + 2 * day)],
+            u if u.contains("week=7&") => vec![],
+            _ => return (404, vec![]),
+        };
+        (200, json!({"events": events}).to_string().into_bytes())
+    })
+    .await;
+    for (id, days) in [("espn:gone", 1), ("espn:next", 8)] {
+        let mut e = game(
+            id,
+            ("football/college-football:5", ""),
+            ("football/college-football:6", ""),
+            Status::Scheduled,
+        );
+        e.league = "football/college-football".into();
+        e.start = start + days * day;
+        s.put(e).await;
+    }
+    let l = crate::catalog::league("football/college-football").unwrap();
+    let weeks = [6, 7].map(|n| format!("2026&seasontype=2&week={n}"));
+    s.state.sched.load_weeks(&l, &weeks).await.unwrap();
+    for (id, want) in [
+        ("espn:1", Status::Scheduled),
+        ("espn:2", Status::Scheduled),
+        ("espn:gone", Status::Removed),
+        ("espn:next", Status::Scheduled),
+    ] {
+        assert_eq!(s.state.store.event(id).await.unwrap().status, want, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_cup_with_groups_has_standings() {
+    let s = Server::new().await;
+    let v = s.get("/api/v1/leagues").await;
+    let has = |id: &str| {
+        v["leagues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == id)
+            .unwrap()["standings"]
+            .clone()
+    };
+    assert_eq!(
+        (
+            has("soccer/eng.fa"),
+            has("soccer/eng.trophy"),
+            has("soccer/eng.1")
+        ),
+        (json!(false), json!(true), json!(true))
+    );
+}
+
+#[tokio::test]
 async fn search_finds_teams_players_and_leagues() {
     let s = Server::new().await;
     s.put(game(
@@ -1147,7 +1243,7 @@ async fn tables_and_statistics_have_a_backup() {
     s.get(stats).await;
     assert_eq!(log.lock().unwrap().len(), before);
     let db = &s.state.store.db;
-    let key = "cache:table4:soccer/eng.1";
+    let key = "cache:table5:soccer/eng.1";
     let mut kept: serde_json::Value = crate::db::get(db, key).await.unwrap().unwrap();
     kept["at"] = json!(now() - 21 * 60_000);
     crate::db::set(db, key, &kept).await.unwrap();
@@ -1507,6 +1603,47 @@ async fn an_american_team_has_all_tables_of_its_league() {
     assert_eq!(names("Conference"), ["West", "East"]);
     assert_eq!(names("Division"), ["Pacific", "Atlantic", "Central"]);
     assert_eq!(names("Overall"), ["NHL"]);
+}
+
+#[tokio::test]
+async fn a_match_has_the_tables_of_its_two_teams() {
+    let s = Server::with_sources(|url| {
+        if !url.contains("standings") {
+            return (404, vec![]);
+        }
+        let table = |name: &str, ids: [&str; 2]| json!({"name": name, "standings": {"entries": ids.map(|id| json!({"team": {"id": id, "displayName": id}, "stats": [{"abbreviation": "PTS", "displayValue": "1"}, {"abbreviation": "P", "displayValue": "1"}]}))}});
+        let v = if url.contains("hockey") {
+            json!({"children": [{"name": "East", "children": [table("Atlantic", ["1", "2"])]}, {"name": "West", "children": [table("Central", ["3", "4"]), table("Pacific", ["5", "6"])]}]})
+        } else {
+            json!({"children": [table("Group A", ["1", "2"]), table("Group B", ["3", "4"])]})
+        };
+        (200, v.to_string().into_bytes())
+    })
+    .await;
+    for (id, league, home, away) in [
+        ("espn:1", "soccer/uefa.champions", "soccer:3", "soccer:4"),
+        ("espn:2", "hockey/nhl", "hockey/nhl:1", "hockey/nhl:5"),
+        ("espn:3", "soccer/eng.fa", "soccer:3", "soccer:4"),
+    ] {
+        let mut e = game(id, (home, ""), (away, ""), Status::Scheduled);
+        e.league = league.into();
+        e.start += 86_400_000;
+        s.put(e).await;
+    }
+    let names = async |id: &str| -> Vec<String> {
+        let v = s.get(&format!("/api/v1/event/tables?id={id}")).await;
+        let all = v["tables"].as_array().unwrap().iter();
+        all.map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names("espn:1").await, ["Group B"]);
+    assert_eq!(
+        names("espn:2").await,
+        ["East", "West", "Atlantic", "Pacific", "NHL"]
+    );
+    assert!(names("espn:3").await.is_empty(), "a cup without groups");
+    let (status, _) = s.call("GET", "/api/v1/event/tables?id=no", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

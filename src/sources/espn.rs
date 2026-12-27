@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use serde_json::Value;
 
 use super::{flag, list, text, time};
@@ -18,7 +18,44 @@ pub const LIMIT: usize = 1000;
 
 const BASE: &str = "https://site.api.espn.com/apis/site/v2/sports";
 
-/// `dates`: YYYYMMDD, YYYYMM, or YYYYMMDD-YYYYMMDD (calendar sports only).
+/// ESPN ignores the month for college football, and sends the week of today. So this league is read
+/// by week: the `dates` from last week to 2 months from now. The season has 15 weeks, and the
+/// second one starts on the day after Labor Day.
+pub fn college_weeks(today: Date) -> Vec<String> {
+    let year = if today.month() <= 5 {
+        today.year() - 1
+    } else {
+        today.year()
+    };
+    let (from, to) = (today - 7_i32.days(), today + 60_i32.days());
+    let first = jiff::civil::date(year, 9, 1);
+    let to_monday = (8 - first.weekday().to_monday_one_offset()) % 7;
+    let labor_day = first + i32::from(to_monday).days();
+    let mut out = Vec::new();
+    for week in 1..=15_i32 {
+        let end = labor_day + (7 * week - 6).days();
+        let start = end - (if week == 1 { 17 } else { 7_i32 }).days();
+        if end > from && start < to {
+            out.push(format!("{year}&seasontype=2&week={week}"));
+        }
+    }
+    let (start, end) = (
+        jiff::civil::date(year, 12, 12),
+        jiff::civil::date(year + 1, 2, 1),
+    );
+    if end > from && start < to {
+        out.push(college_bowls(year));
+    }
+    out
+}
+
+/// The `dates` of all games after the regular season
+pub fn college_bowls(year: i16) -> String {
+    format!("{year}&seasontype=3")
+}
+
+/// `dates`: YYYYMMDD, YYYYMM, or YYYYMMDD-YYYYMMDD (calendar sports only). College football: a day,
+/// or see `college_weeks`.
 pub fn scoreboard_url(path: &str, dates: &str) -> String {
     // Without a group, the college sports have only the teams of the ranking.
     let group = match path {
@@ -26,7 +63,7 @@ pub fn scoreboard_url(path: &str, dates: &str) -> String {
         "basketball/mens-college-basketball" => "&groups=50",
         _ => "",
     };
-    // For this one, the maximum is lower. It has about 300 games in a month.
+    // For this one, the maximum is lower. It has about 100 games in a week.
     let limit = if path == "football/college-football" {
         500
     } else {
@@ -738,6 +775,24 @@ mod tests {
         };
         assert_eq!(names("tennis/atp"), ["A - B"]);
         assert_eq!(names("tennis/wta"), ["C - B"]);
+    }
+
+    #[test]
+    fn the_weeks_of_college_football() {
+        let weeks = |y, m, d| college_weeks(jiff::civil::date(y, m, d));
+        let (first, last) = ("2026&seasontype=2&week=1", "2026&seasontype=2&week=15");
+        // In 2026, Labor Day is September 7, and week 6 has its games from October 7 to 11.
+        let october = weeks(2026, 10, 19);
+        assert_eq!(october[0], "2026&seasontype=2&week=6");
+        assert_eq!(october.last().unwrap(), "2026&seasontype=3");
+        assert_eq!(october.len(), 11);
+        assert_eq!(weeks(2026, 7, 1), [first]);
+        assert_eq!(weeks(2026, 9, 14)[0], first);
+        assert_eq!(weeks(2026, 12, 20), [last, "2026&seasontype=3"]);
+        assert_eq!(weeks(2027, 1, 26), ["2026&seasontype=3"]);
+        assert!(weeks(2027, 3, 1).is_empty() && weeks(2027, 5, 31).is_empty());
+        // September 1 is a Monday.
+        assert_eq!(weeks(2025, 9, 9)[0], "2025&seasontype=2&week=2");
     }
 
     #[test]

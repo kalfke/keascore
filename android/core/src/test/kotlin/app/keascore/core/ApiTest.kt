@@ -93,6 +93,8 @@ class ApiTest {
         assertEquals(mapOf("Champions League" to "#81D6AC", "Relegation" to "#FF7F84"), api.teamTables("soccer:363").leagues[0].tables[0].zones)
         answer("""{"league":"soccer/eng.1","groups":[{"name":"Season","rows":[{"name":"Points","value":"23"}]}],"leaders":[]}""")
         assertEquals("23", api.teamStats("soccer:363").groups[0].rows[0].value)
+        answer("""{"league":"soccer/eng.1","tables":[{"name":"T"}],"source":"X"}""")
+        assertEquals("T" to "X", api.eventTables("espn:1").let { it.tables[0].name to it.source })
         repeat(3) { server.takeRequest() }
         assertEquals("/scores/api/v1/team/stats?id=soccer%3A363", server.takeRequest().path?.replace("soccer:363", "soccer%3A363"))
         assertEquals("NBA · East", tableName("NBA", "East"))

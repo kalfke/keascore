@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/day", get(day))
         .route("/event", get(event))
+        .route("/event/tables", get(event_tables))
         .route("/details", get(details))
         .route("/leagues", get(leagues))
         .route("/league", get(league))
@@ -129,6 +130,27 @@ async fn event(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Jso
         })
         .collect();
     Ok(Json(json!({ "event": *e, "weekend": weekend })))
+}
+
+/// The tables of the competition that have one of the two teams, for the page of a match.
+async fn event_tables(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<Json<Value>> {
+    let e = st.store.event(&q.id).await.ok_or(ApiError::NotFound)?;
+    let l = catalog::league(&e.league).ok_or(ApiError::NotFound)?;
+    let teams: Vec<&str> = [&e.home, &e.away]
+        .into_iter()
+        .flatten()
+        .map(|s| s.id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let mut found = Sourced::default();
+    if !teams.is_empty() {
+        found = table(&st, &l).await?;
+        let has_team = |t: &Table| t.rows.iter().any(|r| teams.contains(&r.id.as_str()));
+        found.list.retain(has_team);
+    }
+    Ok(Json(
+        json!({ "league": l.id, "tables": found.list, "source": found.source }),
+    ))
 }
 
 /// Before a page shows events: new scores for the ones that run, if they are older than `age` s.
@@ -252,7 +274,7 @@ async fn table(st: &AppState, l: &League) -> ApiResult<Sourced<Table>> {
     drop(inner);
     let ttl = if match_day { 10 * MINUTE } else { 6 * HOUR };
     let others = backup::tables(l, clock::today());
-    sourced(st, l, &format!("table4:{}", l.id), ttl, main, others).await
+    sourced(st, l, &format!("table5:{}", l.id), ttl, main, others).await
 }
 
 /// The playoffs that run or start soon, or else the last ones.
@@ -622,12 +644,20 @@ async fn search(
         }
     }
     let mut teams: Vec<Team> = teams.into_values().collect();
-    teams.sort_by_key(|t| {
-        (
-            !t.name.to_lowercase().starts_with(&want),
-            t.name.len(),
-            t.id.clone(),
-        )
+    teams.sort_by_cached_key(|t| {
+        let name = t.name.to_lowercase();
+        // "kings": first the Kings, and then the Vikings
+        let part = if name == want {
+            0
+        } else if name.starts_with(&want) || name.contains(&format!(" {want}")) {
+            1
+        } else {
+            2
+        };
+        // There are hundreds of college teams, so they come after all others.
+        let college = t.league.contains("college");
+        let rank = catalog::league(&t.league).map_or(u16::MAX, |l| l.rank);
+        (part, college, rank, name.len(), t.id.clone())
     });
     teams.truncate(50);
     Ok(Json(json!({ "leagues": leagues, "teams": teams })))

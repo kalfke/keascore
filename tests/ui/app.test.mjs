@@ -316,7 +316,8 @@ test("a team has tabs, and links to its competitions", async () => {
   await tab(2);
   await settle();
   assert.match(page.main.text, /League · Group B/);
-  assert.equal(page.main.all().filter((n) => n.attributes.class === "me").length, 1);
+  // "h" is also a favorite, but on its own page it has the colour of this page.
+  assert.deepEqual(page.main.all().filter((n) => n.tag === "tr").map((n) => n.attributes.class).filter(Boolean), ["this"]);
   await tab(3);
   await settle();
   for (const text of [/Offense/, /77/, /Palmer/]) assert.match(page.main.text, text);
@@ -359,7 +360,7 @@ test("a table marks only the favorites, and on a team page also that team", asyn
   answers.league = () => ({ events: [], tables });
   answers.team = () => ({ team: { id: "rival", name: "Rival", logo: "", sport: "soccer" }, events: [], standings: true });
   answers["team/tables"] = () => ({ leagues: [{ league: "l", source: "", tables }] });
-  const marked = () => page.main.all().filter((n) => n.attributes.class === "me").length;
+  const marked = () => page.main.all().filter((n) => ["me", "this"].includes(n.attributes.class)).length;
   await open("#/team/rival");
   await tab(2);
   await settle();
@@ -370,6 +371,31 @@ test("a table marks only the favorites, and on a team page also that team", asyn
   assert.match(page.main.text, /rival/);
   assert.equal(marked(), 0);
   [answers.league, answers.team] = good;
+});
+
+test("a match has the standings with its two teams", async () => {
+  const row = (id) => ({ id, name: id, logo: "", values: ["1"], color: "", zone: "" });
+  me.follows.push({ kind: "team", id: "fav", name: "Fav", logo: "", sport: "soccer", notify: false });
+  answers.me = () => structuredClone(me);
+  answers["event/tables"] = () => ({ league: "l", source: "", tables: [{ name: "Table", columns: ["P"], rows: [row("x"), row("h"), row("fav"), row("a")] }] });
+  game = { ...match("m1", "scheduled", now + 36e5), tv: "", round: "", incidents: [], seq: 1 };
+  await open("#/event/m1");
+  assert.deepEqual(page.tabs.children.map((n) => n.text.trim()), ["Match", "Standings", "League"]);
+  assert.match(page.main.text, /Information/);
+  await tab(1);
+  await settle();
+  const rows = page.main.all().filter((n) => n.tag === "tr").slice(1).map((n) => n.attributes.class || "");
+  assert.deepEqual([rows[0], rows[1], rows[3]], ["", "this", "this"]);
+  assert.match(page.main.text, /League · Table/);
+  assert.doesNotMatch(page.main.text, /Information/);
+  // Another match starts with its own page.
+  await open("#/event/m2");
+  assert.match(page.main.text, /Information/);
+  // A competition without a table
+  game = { ...game, league: "p" };
+  await open("#/event/m3");
+  assert.deepEqual(page.tabs.children.map((n) => n.text.trim()), ["Pro"]);
+  me.follows = me.follows.filter((f) => f.id !== "fav");
 });
 
 test("an open page gets new scores, and a hidden one asks for nothing", async () => {

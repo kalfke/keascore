@@ -195,11 +195,47 @@ pub fn standings(league: &crate::catalog::League, root: &Value) -> Vec<Table> {
         .copied()
         .collect();
     if has_views(league.id) {
-        return views(league, root, &columns);
+        let mut out = views(league, root, &columns);
+        clear_colors(&mut out);
+        return out;
     }
     let mut out = Vec::new();
     tables(league, root, &columns, &mut out);
-    out.into_iter().map(|t| t.0).collect()
+    let mut out: Vec<Table> = out.into_iter().map(|t| t.0).collect();
+    clear_colors(&mut out);
+    out
+}
+
+// ESPN's colours for the best places, and for the next ones
+const FIRST: &str = "#81D6AC";
+const SECOND: &str = "#B5E7CE";
+
+/// ESPN's two greens look the same, and the Europa League and the Conference League can share one
+/// grey. Here, each zone has its own colour, the same one in all tables of the league.
+fn clear_colors(tables: &mut [Table]) {
+    const OTHERS: [&str; 4] = ["#2F7DF6", "#9B5DE5", "#12B5C9", "#8A6D4B"];
+    let mut names: Vec<String> = Vec::new();
+    for r in tables.iter_mut().flat_map(|t| &mut t.rows) {
+        if r.color.is_empty() || r.zone.is_empty() {
+            continue;
+        }
+        r.color = match r.color.to_uppercase().as_str() {
+            FIRST => "#1FA463",
+            "#FF7F84" => "#D9303E",
+            "#FEB4B5" => "#F59E0B",
+            _ => {
+                // "Promotion playoffs" and "Promotion Playoffs" are the same.
+                let at = names.iter().position(|n| n.eq_ignore_ascii_case(&r.zone));
+                let at = at.unwrap_or_else(|| {
+                    names.push(r.zone.clone());
+                    names.len() - 1
+                });
+                r.zone.clone_from(&names[at]);
+                OTHERS[at % OTHERS.len()]
+            }
+        }
+        .into();
+    }
 }
 
 /// These leagues have conferences, and most of them have divisions. The conferences of college
@@ -303,10 +339,10 @@ fn nhl_places(divisions: &[(Table, Vec<i64>)], conference: &mut [Row]) {
     let mut wild_cards = 2;
     for r in conference {
         let (color, zone) = if direct.contains(&r.id.as_str()) {
-            ("#81D6AC", "Playoffs")
+            (FIRST, "Playoffs")
         } else if wild_cards > 0 {
             wild_cards -= 1;
-            ("#F5B041", "Wild Card")
+            (SECOND, "Wild Card")
         } else {
             continue;
         };
@@ -368,9 +404,9 @@ fn playoff_places(league: &str, rows: &mut [Row]) {
 fn mark(rows: &mut [Row], direct: usize, play_in: usize) {
     for (i, r) in rows.iter_mut().enumerate().take(direct + play_in) {
         let (color, zone) = if i < direct {
-            ("#81D6AC", "Playoffs")
+            (FIRST, "Playoffs")
         } else {
-            ("#F5B041", "Play-In")
+            (SECOND, "Play-In")
         };
         r.color = color.into();
         r.zone = zone.into();
@@ -732,6 +768,38 @@ mod tests {
             json!({"team": {"id": id, "displayName": id}, "stats": all})
         };
         json!({"name": name, "standings": {"entries": teams.iter().map(entry).collect::<Vec<_>>()}})
+    }
+
+    #[test]
+    fn each_zone_has_its_own_colour() {
+        // The colours of ESPN for Ligue 1 and the Championship
+        let zones = [
+            ("Champions League", "#81D6AC"),
+            ("Champions League qualifying", "#B5E7CE"),
+            ("Europa League", "#B2BFD0"),
+            ("Conference League qualifying", "#B2BFD0"),
+            ("Europa league", "#c6d1e0"),
+            ("", ""),
+            ("Relegation playoff", "#FEB4B5"),
+            ("Relegation", "#FF7F84"),
+        ];
+        let entries: Vec<_> = zones
+            .iter()
+            .map(|(zone, color)| json!({"team": {"id": "1", "displayName": "T"}, "note": {"color": color, "description": zone}}))
+            .collect();
+        let root = json!({"standings": {"entries": entries}});
+        let t = standings(&crate::catalog::league("soccer/fra.1").unwrap(), &root).remove(0);
+        let colors: Vec<_> = t.rows.iter().map(|r| r.color.as_str()).collect();
+        assert_eq!(
+            colors,
+            [
+                "#1FA463", "#2F7DF6", "#9B5DE5", "#12B5C9", "#9B5DE5", "", "#F59E0B", "#D9303E"
+            ]
+        );
+        assert_eq!(
+            t.rows[4].zone, "Europa League",
+            "one name in the list below the table"
+        );
     }
 
     #[test]

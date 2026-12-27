@@ -60,6 +60,10 @@ pub fn playoff_urls(league: &str, today: Date) -> Vec<Vec<String>> {
     let soon = today + 31.days();
     let starts = [1, 0, -1, -2].map(|y| jiff::civil::date(today.year() + y, month, 1));
     let urls = |first: Date| {
+        if league == "football/college-football" {
+            let dates = espn::college_bowls(first.year());
+            return vec![espn::scoreboard_url(league, &dates)];
+        }
         let month = |i: i32| (first + i.months()).strftime("%Y%m").to_string();
         (0..count)
             .map(|i| match league {
@@ -143,7 +147,7 @@ fn is_off(e: &Event) -> bool {
 /// The last round comes first. Rounds with no known team are at the end.
 pub fn playoffs(league: &League, roots: &[Value]) -> Vec<Round> {
     let mut rounds: Vec<Round> = Vec::new();
-    // College football is a week of its own: ESPN sends it for December and for January.
+    // A game can be in the answers for 2 months.
     let mut seen = std::collections::HashSet::new();
     for raw in roots.iter().flat_map(|r| list(r, "/events")) {
         let Some(name) = round_name(league, raw) else {
@@ -768,7 +772,10 @@ mod tests {
         assert_eq!(first("football/nfl", 2027, 2, 10), "202701");
         assert_eq!(first("basketball/nba", 2026, 12, 26), "202604");
         assert_eq!(first("basketball/nba", 2027, 3, 5), "202704");
-        assert_eq!(first("football/college-football", 2027, 1, 10), "202612");
+        let college =
+            |y, m, d| playoff_urls("football/college-football", jiff::civil::date(y, m, d));
+        assert!(college(2027, 1, 10)[0][0].contains("dates=2026&seasontype=3&"));
+        assert!(college(2026, 10, 10)[0][0].contains("dates=2025&seasontype=3&"));
         let college = playoff_urls(
             "basketball/mens-college-basketball",
             jiff::civil::date(2026, 12, 1),

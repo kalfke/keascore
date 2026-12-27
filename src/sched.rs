@@ -496,6 +496,9 @@ impl Scheduler {
                 let root = self.fetch.json(&espn::scoreboard_url(l.id, &dates)).await?;
                 self.save_calendar(espn::events(l, &root)).await?;
             }
+            Source::Espn if l.id == "football/college-football" => {
+                self.load_weeks(l, &espn::college_weeks(today)).await?;
+            }
             Source::Espn => {
                 let first = today.first_of_month();
                 let mut months = vec![first, first + 1.month()];
@@ -508,7 +511,8 @@ impl Scheduler {
                     let root = self.fetch.json(&espn::scoreboard_url(l.id, &month)).await?;
                     let events = espn::events(l, &root);
                     let days = missing_days(&events, m, today);
-                    self.remove_missing(l, &month, &events).await?;
+                    let same = |e: &Event| espn::day(e.start).strftime("%Y%m").to_string() == month;
+                    self.remove_missing(l, same, &events).await?;
                     self.save_calendar(events).await?;
                     for d in days {
                         let url = espn::scoreboard_url(l.id, &d.strftime("%Y%m%d").to_string());
@@ -604,8 +608,28 @@ impl Scheduler {
             })
     }
 
-    /// A match that is no longer in the answer for its month
-    async fn remove_missing(&self, l: &League, month: &str, new: &[Event]) -> Result<()> {
+    /// The answer of a week has all games from its first one to its last one.
+    pub(crate) async fn load_weeks(&self, l: &League, weeks: &[String]) -> Result<()> {
+        for dates in weeks {
+            let root = self.fetch.json(&espn::scoreboard_url(l.id, dates)).await?;
+            let events = espn::events(l, &root);
+            let starts = || events.iter().map(|e| e.start);
+            if let (Some(first), Some(last)) = (starts().min(), starts().max()) {
+                let same = |e: &Event| (first..=last).contains(&e.start);
+                self.remove_missing(l, same, &events).await?;
+            }
+            self.save_calendar(events).await?;
+        }
+        Ok(())
+    }
+
+    /// A match that is no longer in the answer for its time, which is that of `same`
+    async fn remove_missing(
+        &self,
+        l: &League,
+        same: impl Fn(&Event) -> bool,
+        new: &[Event],
+    ) -> Result<()> {
         // An empty or a cut answer does not say that a match is gone.
         if new.is_empty() || is_cut(new) {
             return Ok(());
@@ -618,7 +642,7 @@ impl Scheduler {
                 e.league == l.id
                     && e.start > now
                     && e.status == Status::Scheduled
-                    && espn::day(e.start).strftime("%Y%m").to_string() == month
+                    && same(e)
                     && !ids.contains(e.id.as_str())
             });
             gone.map(|e| Event {
@@ -1045,9 +1069,15 @@ mod tests {
         let (a, b) = (soccer("espn:1", l.id, start), soccer("espn:2", l.id, start));
         s.save(vec![a.clone(), b]).await.unwrap();
         let status = async |id| s.store.event(id).await.unwrap().status;
-        s.remove_missing(&l, &month, &[]).await.unwrap();
+        s.remove_missing(&l, |_| true, &[]).await.unwrap();
         assert_eq!(status("espn:2").await, Status::Scheduled, "an empty answer");
-        s.remove_missing(&l, &month, &[a]).await.unwrap();
+        s.remove_missing(
+            &l,
+            |e| espn::day(e.start).strftime("%Y%m").to_string() == month,
+            &[a],
+        )
+        .await
+        .unwrap();
         assert_eq!(status("espn:1").await, Status::Scheduled);
         assert_eq!(status("espn:2").await, Status::Removed);
     }

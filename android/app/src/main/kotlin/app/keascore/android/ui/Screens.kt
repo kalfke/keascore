@@ -425,11 +425,11 @@ private fun LazyListScope.standings(
     view: String,
     pick: (String) -> Unit,
     title: (String) -> String = { it },
-    mine: String = "",
+    teams: Set<String> = emptySet(),
 ) {
     val (views, shown) = viewsOf(tables, view)
     if (views.size > 1) item { Chips(views.map { it to (it == shown) }) { pick(views[it]) } }
-    tables.filter { it.view.isEmpty() || it.view == shown }.forEach { table(state, model, it, title(it.name), mine) }
+    tables.filter { it.view.isEmpty() || it.view == shown }.forEach { table(state, model, it, title(it.name), teams) }
 }
 
 /** The mark of a place in a table. */
@@ -439,8 +439,8 @@ private fun Zone(color: String, modifier: Modifier) {
     Box(modifier.background(c, RoundedCornerShape(2.dp)))
 }
 
-/** [mine]: the team of this page, which has the colour of a favorite. */
-private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table, title: String = t.name, mine: String = "") {
+/** [teams]: those of this page. They have another colour than the favorites. */
+private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table, title: String, teams: Set<String>) {
     item { Heading(title) }
     item {
         Card {
@@ -452,7 +452,15 @@ private fun LazyListScope.table(state: LocalState, model: AppModel, t: Table, ti
             t.rows.forEachIndexed { i, r ->
                 Line()
                 Row(
-                    Modifier.background(if (r.id in state.followIds || (r.id == mine && mine.isNotEmpty())) Kea.colors.accentSoft else Kea.colors.card)
+                    Modifier.background(
+                        if (r.id in teams) {
+                            Kea.colors.accentSoft
+                        } else if (r.id in state.followIds) {
+                            Kea.colors.favorite
+                        } else {
+                            Kea.colors.card
+                        },
+                    )
                         .clickable(r.id.isNotEmpty()) { model.open(Screen.TeamPage(r.id)) }.padding(end = 12.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -551,7 +559,7 @@ fun TeamScreen(state: LocalState, model: AppModel, id: String) {
                 if (all == null && tables?.error == null) item { Empty("Loading…") }
                 if (all?.isEmpty() == true) item { Empty("No standings now.") }
                 all.orEmpty().forEach { l ->
-                    standings(state, model, l.tables, view, { view = it }, { tableName(state.league(l.league).name, it) }, mine = id)
+                    standings(state, model, l.tables, view, { view = it }, { tableName(state.league(l.league).name, it) }, teams = setOf(id))
                 }
             }
 
@@ -635,9 +643,29 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
     // The live connection can be faster than this page, but it has only the first 10 of a race or a golf tournament.
     val full = loaded.value?.event
     val e = if (full?.field?.isNotEmpty() == true) full else listOfNotNull(full, state.events[id]).maxByOrNull { it.seq }
-    TopBar(model, listOf((e?.let { state.league(it.league).name } ?: "Event") to 0), 0) { e?.let { model.open(Screen.LeaguePage(it.league)) } }
+    val teams = listOfNotNull(e?.home?.id, e?.away?.id).filter { it.isNotEmpty() }.toSet()
+    val league = e?.let { state.league(it.league) }
+    val hasTable = league?.standings == true && teams.isNotEmpty()
+    var standings by rememberSaveable(id) { mutableStateOf(false) }
+    var view by rememberSaveable { mutableStateOf("") }
+    val tabs = (if (hasTable) listOf("Match", "Standings") else emptyList()) + (league?.name ?: "Event")
+    TopBar(model, tabs.map { it to 0 }, if (hasTable && standings) 1 else 0) {
+        if (it == tabs.lastIndex) league?.let { l -> model.open(Screen.LeaguePage(l.id)) } else standings = it == 1
+    }
     if (e == null) {
         Page { if (loaded.error != null) problem(loaded.error) else item { Empty("Loading…") } }
+        return
+    }
+    if (hasTable && standings) {
+        val tables = load(model, id, every = 60_000) { it.eventTables(id) }
+        Page(listOf(e.source, tables.value?.source.orEmpty())) {
+            problem(loaded.error ?: tables.error)
+            item { Score(e, model, "") }
+            val all = tables.value?.tables
+            if (all == null && tables.error == null) item { Empty("Loading…") }
+            if (all?.isEmpty() == true) item { Empty("No standings now.") }
+            standings(state, model, all.orEmpty(), view, { view = it }, { tableName(state.league(e.league).name, it) }, teams)
+        }
         return
     }
     val details = if (e.kind == "match" && e.sport != "tennis") load(model, id, e.status, e.clock) { it.details(id) }.value?.details else null
@@ -667,7 +695,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
             }
             items(e.field) { x ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (x.id in state.followIds) Kea.colors.accentSoft else Kea.colors.card)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (x.id in state.followIds) Kea.colors.favorite else Kea.colors.card)
                         .padding(start = 12.dp),
                     Arrangement.spacedBy(8.dp),
                     Alignment.CenterVertically,

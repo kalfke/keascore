@@ -54,6 +54,8 @@ class Api(serverUrl: String, private val http: OkHttpClient = client) : AppRelea
 
     suspend fun team(id: String): TeamAnswer = get("team", "id" to id)
 
+    suspend fun eventTables(id: String): TeamTable = get("event/tables", "id" to id)
+
     suspend fun teamTables(id: String): TeamTablesAnswer = get("team/tables", "id" to id)
 
     suspend fun teamStats(id: String): TeamStatsAnswer = get("team/stats", "id" to id)

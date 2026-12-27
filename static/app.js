@@ -288,7 +288,10 @@ function leaguesPage() {
 
 const more = { id: "", key: "", details: null };
 
+const fixture = { id: "", tab: "match" };
+
 async function eventPage(id) {
+  if (fixture.id !== id) Object.assign(fixture, { id, tab: "match" });
   const { event: e, weekend } = await api(`event?id=${encodeURIComponent(id)}`);
   // The details can take some seconds: show the page now, and again when they come.
   const key = `${id} ${e.status} ${e.seq}`;
@@ -302,7 +305,11 @@ async function eventPage(id) {
   }
   const details = more.details;
   const l = league(e.league);
-  tabs([{ name: l.name, href: link("league", l.id), on: true }]);
+  const teams = [e.home?.id, e.away?.id].filter(Boolean);
+  const hasTable = l.standings && teams.length > 0;
+  const go = (tab) => () => ((fixture.tab = tab), show());
+  tabs([hasTable && { name: "Match", on: fixture.tab === "match", go: go("match") }, hasTable && { name: "Standings", on: fixture.tab === "standings", go: go("standings") },
+    { name: l.name, href: link("league", l.id), on: !hasTable }].filter(Boolean));
   credits.add(e.source);
   const w = when(e);
   const mine = ids();
@@ -322,6 +329,12 @@ async function eventPage(id) {
   } else {
     const t = headline(e);
     out.push(h("section", { className: "card pad" }, h("h1", {}, t.main), t.sub && h("div", { className: "dim" }, t.sub), state2));
+  }
+  if (hasTable && fixture.tab === "standings") {
+    const d = later(`event/tables?id=${encodeURIComponent(id)}`, () => fixture.id === id && fixture.tab === "standings");
+    if (!d) return [...out, empty("Loading…")];
+    credits.add(d.source);
+    return [...out, d.tables.length ? leagueTables(d.tables.map((t) => ({ ...t, name: tableName(l.name, t.name) })), teams) : empty("No standings now.")];
   }
   if (weekend.length > 1) {
     out.push(h("h2", {}, "Weekend"), h("section", { className: "card" }, weekend.map((x) => eventRow({ ...x, group: "", venue: "" }, true))));
@@ -431,16 +444,16 @@ const leagueTab = {
 let view = "Conference";
 
 /** The tables of a league. An American one has a button for its conferences, its divisions and all teams. */
-function leagueTables(tables, team) {
+function leagueTables(tables, teams = []) {
   const { views, shown, list } = tablesOf(tables, view);
   return [views.length > 1 && chips(views.map((name) => ({ name, on: name === shown, go: () => ((view = name), show()) }))),
-    list.map((t) => standing(t, team))];
+    list.map((t) => standing(t, teams))];
 }
 
-/** A table with the colour of each place, for example for the relegation, and what the colours say. */
-function standing(t, team) {
+/** A table with the colour of each place, for example for the relegation, and what the colours say. `teams`: those of this page. */
+function standing(t, teams) {
   const mine = ids();
-  if (team) mine.add(team);
+  const kind = (id) => (id && teams.includes(id) ? "this" : mine.has(id) ? "me" : "");
   const mark = (color) => {
     const i = h("i", { className: "zone" });
     if (color) i.style.background = color;
@@ -449,7 +462,7 @@ function standing(t, team) {
   const zones = new Map(t.rows.filter((r) => r.zone && r.color).map((r) => [r.zone, r.color]));
   return [h("h2", {}, t.name), h("section", { className: "card scroll" }, h("table", {},
     h("tr", {}, h("th", {}, "#"), h("th"), t.columns.map((c) => h("th", {}, c))),
-    t.rows.map((r, i) => h("tr", { className: mine.has(r.id) ? "me" : "", title: r.zone }, h("td", { className: "place" }, mark(r.color), String(i + 1)),
+    t.rows.map((r, i) => h("tr", { className: kind(r.id), title: r.zone }, h("td", { className: "place" }, mark(r.color), String(i + 1)),
       h("td", {}, h(r.id ? "a" : "span", { className: "who", href: r.id && link("team", r.id) }, logo(r.logo, r.name, 20), r.name)), r.values.map((v) => h("td", {}, v))))),
   zones.size > 0 && h("div", { className: "zones" }, [...zones].map(([name, color]) => h("span", {}, mark(color), name))))];
 }
@@ -494,7 +507,7 @@ async function teamPage(id) {
     standings: () => {
       const d = later(`team/tables?id=${encodeURIComponent(id)}`, here("standings"));
       if (!d) return empty("Loading…");
-      return d.leagues.length ? d.leagues.map((l) => (credits.add(l.source), leagueTables(l.tables.map((t) => ({ ...t, name: tableName(league(l.league).name, t.name) })), id))) : empty("No standings now.");
+      return d.leagues.length ? d.leagues.map((l) => (credits.add(l.source), leagueTables(l.tables.map((t) => ({ ...t, name: tableName(league(l.league).name, t.name) })), [id]))) : empty("No standings now.");
     },
     stats: () => {
       const d = later(`team/stats?id=${encodeURIComponent(id)}`, here("stats"));
