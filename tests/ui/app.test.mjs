@@ -468,3 +468,31 @@ test("a switch of the settings changes only itself", async () => {
 test("no download button without a published app", () => {
   assert.notEqual(page.apk.hidden, false);
 });
+
+test("a team that is not known yet has no link", async () => {
+  game = { ...match("tbd", "scheduled", now + 36e5), home: side("", "TBD"), incidents: [] };
+  await open("#/event/tbd");
+  const links = page.main.all().filter((n) => n.tag === "a").map((n) => n.attributes.href);
+  assert.match(page.main.text, /TBD/);
+  assert.deepEqual(links.filter((l) => l?.startsWith("#/team/")), ["#/team/a"]);
+});
+
+test("a hockey page has the periods, and a fight card has its fights", async () => {
+  game = { ...match("nhl", "live", now), sport: "hockey", incidents: [], home: { ...side("h", "Home"), score: "3", periods: ["1", "2"] }, away: { ...side("a", "Away"), score: "1", periods: ["1"] } };
+  await open("#/event/nhl");
+  const cells = page.main.all().filter((n) => n.tag === "td").map((n) => n.text.trim());
+  assert.deepEqual(cells.filter((c) => /^\d?$/.test(c)).slice(-6), ["1", "2", "3", "1", "", "1"]);
+
+  game = { ...match("ufc", "finished", now), home: null, away: null, name: "UFC 1", kind: "card", sport: "mma", incidents: [], field: [{ id: "", name: "A - B", detail: "Round 2", score: "KO" }] };
+  await open("#/event/ufc");
+  assert.match(page.main.text, /Fights.*A - B.*Round 2.*KO/);
+});
+
+test("a page that does not answer shows the error in place of the old page", async () => {
+  const { event } = answers;
+  delete answers.event;
+  await open("#/event/gone");
+  answers.event = event;
+  assert.doesNotMatch(page.main.text, /UFC/);
+  assert.notEqual(page.main.text.trim(), "");
+});

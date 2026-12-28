@@ -126,6 +126,15 @@ pub fn team_id(league: &League, id: &str) -> String {
     }
 }
 
+/// The id of a team in a match. A team that is not known yet has a negative number or a name like
+/// "TBD Away". It is not a team, so it gets no id: no page, no star, and not in the search.
+fn side_id(league: &League, id: &str, name: &str) -> String {
+    if id.starts_with('-') || name == "TBD" || name.starts_with("TBD ") {
+        return String::new();
+    }
+    team_id(league, id)
+}
+
 pub fn events(league: &League, root: &Value) -> Vec<Event> {
     list(root, "/events")
         .iter()
@@ -222,7 +231,7 @@ fn game(league: &League, e: &Value, c: &Value) -> Option<Event> {
             .iter()
             .find(|t| t["homeAway"] == which)?;
         Some(Side {
-            id: team_id(league, &text(t, "/team/id")),
+            id: side_id(league, &text(t, "/team/id"), &text(t, "/team/displayName")),
             name: text(t, "/team/displayName"),
             short: text(t, "/team/abbreviation"),
             logo: text(t, "/team/logo"),
@@ -441,7 +450,7 @@ fn tennis(league: &League, e: &Value) -> Vec<Event> {
                     .find(|t| t["homeAway"] == which)?;
                 let sets = list(t, "/linescores");
                 Some(Side {
-                    id: team_id(league, &text(t, "/id")),
+                    id: side_id(league, &text(t, "/id"), &text(t, "/athlete/displayName")),
                     name: text(t, "/athlete/displayName"),
                     short: text(t, "/athlete/shortName"),
                     logo: text(t, "/athlete/flag/href"),
@@ -813,5 +822,19 @@ mod tests {
             ),
             ("Seattle Kraken", "SEA", "l", "hockey/nhl")
         );
+    }
+
+    #[test]
+    fn a_team_that_is_not_known_yet_has_no_id() {
+        let l = crate::catalog::league("football/nfl").unwrap();
+        let team = |home: &str, id: &str, name: &str| json!({"homeAway": home, "team": {"id": id, "displayName": name}});
+        let root = json!({"events": [{"id": "1", "date": "2027-01-16T21:00Z", "competitions": [{"id": "1",
+            "date": "2027-01-16T21:00Z", "competitors": [team("home", "-1", "TBD"), team("away", "26", "Seattle Seahawks")]}]}]});
+        let e = events(&l, &root).remove(0);
+        assert_eq!(
+            (e.home.unwrap().id, e.away.unwrap().id),
+            (String::new(), "football/nfl:26".into())
+        );
+        assert_eq!(side_id(&l, "131554", "TBD Away"), "");
     }
 }

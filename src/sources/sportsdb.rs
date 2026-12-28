@@ -175,4 +175,25 @@ mod tests {
             "2027"
         );
     }
+
+    #[test]
+    fn states_and_sessions() {
+        let read = |league: &str, name: &str, status: &str| {
+            let l = catalog::league(league).unwrap();
+            let root = serde_json::json!({"events": [{"idEvent": "1", "idLeague": l.sportsdb.to_string(), "strEvent": name,
+                "strTimestamp": "2027-02-13T16:00:00", "strTime": "16:00:00", "dateEvent": "2027-02-13", "strStatus": status}]});
+            events(&l, &root).remove(0)
+        };
+        let state = |s| {
+            let e = read("sdb/4626", "A vs B", s);
+            (e.status, e.clock)
+        };
+        assert_eq!(state("AET"), (Status::Finished, "FT".into()));
+        assert_eq!(state("PST"), (Status::Postponed, "Postponed".into()));
+        assert_eq!(state("ABD"), (Status::Cancelled, "Cancelled".into()));
+        let kind = |name| read("sdb/4413", name, "NS").kind;
+        assert_eq!(kind("Le Mans Hyperpole"), "qualifying");
+        assert_eq!(kind("Sprint 1"), "sprint");
+        assert_eq!(kind("Le Mans Test Day"), "practice");
+    }
 }

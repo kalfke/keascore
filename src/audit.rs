@@ -199,4 +199,17 @@ mod tests {
         assert!(!same_session("Practice 1", "Practice 2"));
         assert!(!same_session("Qualifying", "Sprint Qualifying"));
     }
+
+    #[test]
+    fn a_match_is_not_a_session() {
+        let race = |name: &str| Event {
+            home: None,
+            away: None,
+            kind: "race".into(),
+            name: name.into(),
+            ..game("r", "", "", 0)
+        };
+        assert!(compare(&[Arc::new(race("Race"))], &[race("Grand Prix")])[0].ok);
+        assert!(compare(&[Arc::new(race("Race"))], &[game("x", "Race", "Race", 0)]).is_empty());
+    }
 }

@@ -101,4 +101,17 @@ mod tests {
         assert_eq!(s("race1"), ("race", "Race 1".into()));
         assert_eq!(s("sprint"), ("sprint", "Sprint".into()));
     }
+
+    #[test]
+    fn a_race_without_sessions_or_that_is_cancelled() {
+        let l = crate::catalog::leagues()
+            .find(|l| matches!(l.source, crate::catalog::Source::Calendar(_)));
+        let root = serde_json::json!({"races": [
+            {"slug": "a"},
+            {"slug": "b", "name": "B", "canceled": true, "sessions": {"gp": "2027-05-01T12:00:00Z", "fp1": "soon"}}]});
+        let all = events(&l.unwrap(), "f2", 2027, &root);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "cal:f2-2027-b-gp");
+        assert_eq!(all[0].status, crate::model::Status::Cancelled);
+    }
 }

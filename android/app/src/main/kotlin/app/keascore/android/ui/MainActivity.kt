@@ -216,7 +216,7 @@ private fun BottomBar(model: AppModel) {
     val tabs = listOf(
         Triple(Screen.Favorites, "Favorites", Icons.Default.Star),
         Triple(Screen.Matches, "Matches", Icons.AutoMirrored.Filled.List),
-        Triple(Screen.Competitions, "Leagues", Icons.Default.DateRange),
+        Triple(Screen.Competitions, "Competitions", Icons.Default.DateRange),
         Triple(Screen.Settings, "Settings", Icons.Default.Settings),
     )
     Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(Kea.colors.nav).fillMaxWidth()) {
@@ -229,7 +229,7 @@ private fun BottomBar(model: AppModel) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(icon, null, Modifier.size(22.dp), tint = color)
-                Text(name, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text(name, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }

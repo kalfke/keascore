@@ -317,7 +317,7 @@ async function eventPage(id) {
   const out = [];
   const state2 = h("div", { className: w.live ? "live" : "dim" }, e.status === "scheduled" ? (e.tbd ? "Time not known" : clock(e.start)) : w.low);
   if (e.home && e.away) {
-    const side = (s) => h("a", { href: link("team", s.id) }, logo(s.logo, s.name, 64), h("span", {}, s.name), s.record && h("small", { className: "dim" }, s.record));
+    const side = (s) => h(s.id ? "a" : "div", { href: s.id && link("team", s.id) }, logo(s.logo, s.name, 64), h("span", {}, s.name), s.record && h("small", { className: "dim" }, s.record));
     out.push(h("section", { className: "card score" }, side(e.home),
       h("div", {}, h("div", { className: `big${w.live ? " live" : ""}` }, e.home.score ? `${e.home.score} - ${e.away.score}` : "–"), state2), side(e.away)));
     const n = Math.max(e.home.periods.length, e.away.periods.length);

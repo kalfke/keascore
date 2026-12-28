@@ -767,7 +767,7 @@ private fun Score(e: Event, model: AppModel, note: String) = Card {
 
 @Composable
 private fun BigSide(s: Side, modifier: Modifier, model: AppModel) =
-    Column(modifier.clickable { model.open(Screen.TeamPage(s.id)) }, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+    Column(modifier.clickable(s.id.isNotEmpty()) { model.open(Screen.TeamPage(s.id)) }, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Logo(s.logo, s.name, 60.dp)
         Text(s.name, color = Kea.colors.text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, fontSize = 14.sp)
         if (s.record.isNotEmpty()) Text(s.record, color = Kea.colors.dim, fontSize = 12.sp)

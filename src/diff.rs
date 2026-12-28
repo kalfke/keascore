@@ -489,4 +489,71 @@ mod tests {
             "Play started again, round 1"
         );
     }
+
+    #[test]
+    fn a_golf_round_a_tennis_set_and_a_penalty() {
+        let golf = |status| Event {
+            sport: "golf".into(),
+            name: "The Open".into(),
+            home: None,
+            away: None,
+            ..game(status, "", "")
+        };
+        let m = kinds(&golf(Status::Scheduled), golf(Status::Live));
+        assert_eq!(
+            (m[0].1.as_str(), m[0].2.as_str()),
+            ("Round 1 started", "The Open")
+        );
+
+        let tennis = |period| Event {
+            sport: "tennis".into(),
+            period,
+            ..game(Status::Live, "1", "0")
+        };
+        let m = kinds(&tennis(1), tennis(2));
+        assert_eq!((m.len(), m[0].1.as_str()), (1, "Set 1 finished"));
+
+        let mut goal = game(Status::Live, "1", "0");
+        goal.incidents = vec![Incident {
+            clock: "9'".into(),
+            kind: "penalty".into(),
+            home: true,
+            player: "A".into(),
+        }];
+        let m = kinds(&game(Status::Live, "0", "0"), goal);
+        assert!(m[0].2.ends_with("A 9' (penalty)"));
+    }
+
+    #[test]
+    fn a_quarter_and_the_first_place_of_a_race() {
+        let mut end = Event {
+            sport: "basketball".into(),
+            clock: "End of 1st".into(),
+            ..game(Status::Live, "20", "18")
+        };
+        let old = end.clone();
+        end.paused = true;
+        assert_eq!(kinds(&old, end)[0].1, "End of 1st");
+
+        let race = |who: &str| Event {
+            sport: "motorsport".into(),
+            group: "Monaco".into(),
+            kind: "race".into(),
+            name: "Race".into(),
+            leader: who.into(),
+            field: vec![Entry {
+                name: who.into(),
+                pos: "1".into(),
+                ..Default::default()
+            }],
+            home: None,
+            away: None,
+            ..game(Status::Live, "", "")
+        };
+        let m = kinds(&race("A"), race("B"));
+        assert_eq!(
+            (m[0].1.as_str(), m[0].2.as_str()),
+            ("B leads", "Monaco - Race")
+        );
+    }
 }

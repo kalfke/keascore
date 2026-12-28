@@ -149,4 +149,31 @@ mod tests {
         e.live_key = "600/MGP/RAC".into();
         assert!(live(&e, &timing).is_none());
     }
+
+    #[test]
+    fn other_classes_and_states() {
+        let b = |class: &str, date: &str| {
+            serde_json::json!({"type": "SESSION", "category": {"acronym": class}, "shortname": "RAC",
+                "date_start": date, "status": "CANCELLED"})
+        };
+        let day = "2027-03-07T08:00:00+0000";
+        let root = serde_json::json!([{"kind": "GP", "timing_id": "600",
+            "broadcasts": [b("MT2", day), b("OLD", day), b("MT3", "")]}]);
+        let all = events(&root);
+        assert_eq!((all.len(), all[0].status), (1, Status::Cancelled));
+
+        let state = |category: &str, class: &str, state: &str| {
+            let e = Event {
+                live_key: format!("600/{class}/RAC"),
+                ..Default::default()
+            };
+            let root = serde_json::json!({"head": {"category": category, "event_id": "600",
+                "session_shortname": "RAC", "session_status_id": state}});
+            live(&e, &root).map(|e| e.status)
+        };
+        assert_eq!(state("Moto2", "MT2", "S"), Some(Status::Live));
+        assert_eq!(state("Moto3", "MT3", "F"), Some(Status::Finished));
+        assert_eq!(state("Moto3", "MT3", "N"), None);
+        assert_eq!(state("MotoE", "MTE", "S"), None);
+    }
 }

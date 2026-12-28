@@ -163,12 +163,6 @@ pub fn playoffs(league: &League, roots: &[Value]) -> Vec<Round> {
             continue;
         }
         e.incidents.clear();
-        for s in [&mut e.home, &mut e.away].into_iter().flatten() {
-            // A team that is not known yet has a negative number, and no page.
-            if s.name == "TBD" || s.id.contains(":-") {
-                s.id.clear();
-            }
-        }
         let (Some(home), Some(away)) = (e.home.clone(), e.away.clone()) else {
             continue;
         };

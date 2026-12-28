@@ -184,11 +184,10 @@ impl Default for Settings {
 
 impl Event {
     pub fn has_team(&self, id: &str) -> bool {
-        [&self.home, &self.away]
-            .into_iter()
-            .flatten()
-            .any(|s| s.id == id)
-            || self.field.iter().any(|e| e.id == id)
+        let sides = [&self.home, &self.away].into_iter().flatten();
+        // Teams that are not known yet have no id.
+        !id.is_empty()
+            && (sides.into_iter().any(|s| s.id == id) || self.field.iter().any(|e| e.id == id))
     }
 
     pub fn followed(&self, follows: &[Follow]) -> bool {
@@ -264,5 +263,54 @@ mod tests {
         assert_eq!(endurance_hours("Mobil 1 Twelve Hours of Sebring"), Some(12));
         assert_eq!(endurance_hours("Rolex 24 At DAYTONA"), Some(24));
         assert_eq!(endurance_hours("Monaco Grand Prix"), None);
+    }
+
+    #[test]
+    fn the_usual_length_of_each_type() {
+        let hours = |sport: &str, kind: &str, name: &str| {
+            let (sport, kind, name) = (sport.into(), kind.into(), name.into());
+            let e = Event {
+                sport,
+                kind,
+                name,
+                ..Default::default()
+            };
+            e.usual_length_ms() as f64 / 3_600_000.0
+        };
+        assert_eq!(hours("motorsport", "practice", ""), 1.25);
+        assert_eq!(hours("motorsport", "sprint", ""), 1.0);
+        assert_eq!(hours("motorsport", "race", "Six Hours of Spa"), 6.0);
+        assert_eq!(hours("motorsport", "race", "Petit Le Mans"), 10.0);
+        assert_eq!(hours("motorsport", "race", "Race"), 3.0);
+        assert_eq!(hours("soccer", "match", ""), 2.0);
+        assert_eq!(hours("mma", "card", ""), 6.0);
+        assert_eq!(hours("hockey", "match", ""), 3.5);
+    }
+
+    #[test]
+    fn a_long_leaderboard_keeps_its_top_and_the_favorites() {
+        let entry = |n: usize| Entry {
+            id: format!("golf:{n}"),
+            ..Default::default()
+        };
+        let e = Event {
+            field: (1..=30).map(entry).collect(),
+            ..Default::default()
+        };
+        let follow = serde_json::from_str(r#"{"kind": "team", "id": "golf:25"}"#).unwrap();
+        let ids: Vec<_> = e.lite(&[follow]).field.into_iter().map(|x| x.id).collect();
+        assert_eq!(
+            (ids.len(), ids[9].as_str(), ids[10].as_str()),
+            (11, "golf:10", "golf:25")
+        );
+    }
+
+    #[test]
+    fn an_empty_id_is_no_team() {
+        let e = Event {
+            home: Some(Side::default()),
+            ..Default::default()
+        };
+        assert!(!e.has_team(""));
     }
 }
