@@ -2,7 +2,7 @@
 
 use crate::{
     clock::MINUTE,
-    model::{Event, Moment, Side, Status},
+    model::{Event, Incident, Moment, Side, Status},
 };
 
 /// Puts the new state on top of the old one. A source does not send everything each time.
@@ -10,8 +10,8 @@ pub fn merge(old: &Event, mut new: Event) -> Event {
     if new.field.is_empty() {
         new.field = old.field.clone();
     }
-    if new.incidents.is_empty() && new.status != Status::Scheduled {
-        new.incidents = old.incidents.clone();
+    if new.status != Status::Scheduled {
+        merge_incidents(old, &mut new);
     }
     for (a, b) in [
         (&mut new.tv, &old.tv),
@@ -40,6 +40,74 @@ pub fn merge(old: &Event, mut new: Event) -> Event {
     };
     new.seq = old.seq;
     new
+}
+
+fn is_goal(i: &Incident) -> bool {
+    matches!(i.kind.as_str(), "goal" | "own_goal" | "penalty")
+}
+
+/// `45'+2'` -> (45, 2)
+pub fn minute(clock: &str) -> (i64, i64) {
+    let mut parts = clock.split('+').map(|p| {
+        let digits: String = p.chars().filter(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or(0)
+    });
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// The source only takes a cancelled goal out of its list. Here it stays, as `cancelled_goal`.
+fn merge_incidents(old: &Event, new: &mut Event) {
+    let copied = new.incidents.is_empty();
+    if copied {
+        new.incidents.clone_from(&old.incidents);
+    }
+    for home in [true, false] {
+        let goals = |list: &[Incident]| -> Vec<usize> {
+            let mine = |i: &Incident| i.home == home && is_goal(i);
+            (0..list.len()).filter(|n| mine(&list[*n])).collect()
+        };
+        if copied {
+            let side = |e: &Event| if home { e.home.clone() } else { e.away.clone() };
+            let (Some(o), Some(n)) = (side(old), side(new)) else {
+                continue;
+            };
+            if o.score.is_empty() || n.score.is_empty() {
+                continue;
+            }
+            let less = usize::try_from(points(&o) - points(&n)).unwrap_or(0);
+            for at in goals(&new.incidents).into_iter().rev().take(less) {
+                new.incidents[at].kind = "cancelled_goal".into();
+            }
+            continue;
+        }
+        // The same goal can come back, after a second decision.
+        let is_there = |i: &Incident| {
+            let mut all = new.incidents.iter();
+            all.any(|n| {
+                is_goal(n) && (&n.clock, &n.player, n.home) == (&i.clock, &i.player, i.home)
+            })
+        };
+        let before = goals(&old.incidents);
+        // With the same number of goals, the source only corrected a name or a minute.
+        let less = before.len().saturating_sub(goals(&new.incidents).len());
+        let gone = before.into_iter().map(|at| &old.incidents[at]).rev();
+        let gone = gone.filter(|i| !is_there(i)).take(less);
+        let known = old.incidents.iter();
+        // The update of a backup source is our own event, so it has them already.
+        let known = known.filter(|i| {
+            i.kind == "cancelled_goal"
+                && i.home == home
+                && !is_there(i)
+                && !new.incidents.contains(i)
+        });
+        let cancelled: Vec<Incident> = known.chain(gone).cloned().collect();
+        for mut i in cancelled {
+            i.kind = "cancelled_goal".into();
+            let mut list = new.incidents.iter();
+            let at = list.position(|n| minute(&n.clock) > minute(&i.clock));
+            new.incidents.insert(at.unwrap_or(new.incidents.len()), i);
+        }
+    }
 }
 
 fn day_start(day: &str) -> i64 {
@@ -152,7 +220,14 @@ pub fn moments(old: &Event, new: &Event, now: i64) -> Vec<Moment> {
                 };
                 add("score", title, score_line(new, h, a, scorer(new, home)));
             } else if n < o && new.sport == "soccer" {
-                let line = score_line(new, h, a, None);
+                let of = |e: &Event| -> Vec<Incident> {
+                    let mine = |i: &&Incident| i.kind == "cancelled_goal" && i.home == home;
+                    e.incidents.iter().filter(mine).cloned().collect()
+                };
+                let known = of(old);
+                let who = of(new).into_iter().rev().find(|i| !known.contains(i));
+                let who = who.map(|i| format!("{} {}", i.player, i.clock));
+                let line = score_line(new, h, a, who);
                 add("score", format!("Goal cancelled: {}", side.name), line);
             }
         }
@@ -262,10 +337,11 @@ fn score_line(e: &Event, h: &Side, a: &Side, extra: Option<String>) -> String {
 
 /// Who scored last for this side, as in `Cole Palmer 23'`.
 fn scorer(e: &Event, home: bool) -> Option<String> {
-    let goal =
-        e.incidents.iter().rev().find(|i| {
-            i.home == home && matches!(i.kind.as_str(), "goal" | "own_goal" | "penalty")
-        })?;
+    let goal = e
+        .incidents
+        .iter()
+        .rev()
+        .find(|i| i.home == home && is_goal(i))?;
     let kind = match goal.kind.as_str() {
         "own_goal" => " (own goal)",
         "penalty" => " (penalty)",
@@ -291,7 +367,7 @@ fn leaders(e: &Event) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Entry, Incident};
+    use crate::model::Entry;
 
     fn game(status: Status, home: &str, away: &str) -> Event {
         let side = |name: &str, score: &str| {
@@ -362,6 +438,58 @@ mod tests {
             m.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
             ["score", "end"]
         );
+    }
+
+    #[test]
+    fn a_cancelled_goal_stays_in_the_timeline() {
+        let goal = |clock: &str, player: &str| Incident {
+            clock: clock.into(),
+            kind: "goal".into(),
+            home: true,
+            player: player.into(),
+        };
+        let at = |score: &str, list: Vec<Incident>| Event {
+            incidents: list,
+            ..game(Status::Live, score, "0")
+        };
+        let list = |e: &Event| -> Vec<String> {
+            let all = e.incidents.iter();
+            all.map(|i| format!("{} {}", i.kind, i.player)).collect()
+        };
+        let (a, b, c) = (goal("9'", "A"), goal("45'+2'", "B"), goal("60'", "C"));
+
+        // The only goal: the list of the source is empty again.
+        let one = at("1", vec![a.clone()]);
+        let zero = merge(&one, at("0", vec![]));
+        assert_eq!(list(&zero), ["cancelled_goal A"]);
+        assert_eq!(list(&merge(&zero, at("0", vec![]))), ["cancelled_goal A"]);
+        let m = kinds(&one, at("0", vec![]));
+        assert_eq!((m.len(), m[0].1.as_str()), (1, "Goal cancelled: Chelsea"));
+        assert_eq!(m[0].2, "Chelsea 0 - 0 Arsenal · A 9'");
+        // It counts after all.
+        assert_eq!(list(&merge(&zero, at("1", vec![a.clone()]))), ["goal A"]);
+
+        // One of 2, and then a new one: it keeps its place.
+        let two = at("2", vec![a.clone(), b.clone()]);
+        let less = merge(&two, at("1", vec![a.clone()]));
+        assert_eq!(list(&less), ["goal A", "cancelled_goal B"]);
+        let more = merge(&less, at("2", vec![a.clone(), c]));
+        assert_eq!(list(&more), ["goal A", "cancelled_goal B", "goal C"]);
+
+        // The score comes first, and the list some seconds later.
+        let late = merge(&two, at("1", vec![a.clone(), b]));
+        assert_eq!(list(&late), ["goal A", "goal B"]);
+        assert_eq!(
+            list(&merge(&late, at("1", vec![a]))),
+            ["goal A", "cancelled_goal B"]
+        );
+
+        // A backup source gives our own list back.
+        assert_eq!(list(&merge(&less, less.clone())), list(&less));
+
+        // Another name for the same goal is a correction.
+        let other = merge(&one, at("1", vec![goal("9'", "D")]));
+        assert_eq!(list(&other), ["goal D"]);
     }
 
     #[test]

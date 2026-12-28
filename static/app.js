@@ -339,9 +339,9 @@ async function eventPage(id) {
   if (weekend.length > 1) {
     out.push(h("h2", {}, "Weekend"), h("section", { className: "card" }, weekend.map((x) => eventRow({ ...x, group: "", venue: "" }, true))));
   }
-  const plays = details?.plays?.length ? details.plays : e.incidents.map((i) => ({ clock: i.clock, kind: i.kind, home: i.home, text: i.player, score: "" }));
+  const plays = details?.plays?.length ? details.plays : e.incidents.map((i) => ({ clock: i.clock, kind: i.kind, home: i.home, text: i.kind === "cancelled_goal" ? `Goal cancelled: ${i.player}` : i.player, score: "" }));
   if (plays.length) {
-    const sign = { goal: "⚽", own_goal: "⚽ OG", penalty: "⚽ P", missed_penalty: "✕ P", yellow: "🟨", red: "🟥", sub: "⇄", score: "•" };
+    const sign = { goal: "⚽", cancelled_goal: "⚽ ✕", own_goal: "⚽ OG", penalty: "⚽ P", missed_penalty: "✕ P", yellow: "🟨", red: "🟥", sub: "⇄", score: "•" };
     out.push(h("h2", {}, "Timeline"), h("section", { className: "card" }, plays.map((p) =>
       h("div", { className: `inc${p.home ? "" : " away"}` }, h("span", { className: "c" }, p.clock), h("span", {}, sign[p.kind] ?? "•"), h("span", { className: "grow" }, p.text), p.score && h("b", {}, p.score)))));
   }

@@ -38,6 +38,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub fetch: Arc<Fetcher>,
     pub sched: Arc<Scheduler>,
+    pub pages: Arc<api::Pages>,
 }
 
 impl AppState {
@@ -53,6 +54,7 @@ impl AppState {
             store,
             fetch,
             sched,
+            pages: Arc::default(),
         })
     }
 }

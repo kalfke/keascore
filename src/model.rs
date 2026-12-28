@@ -93,7 +93,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Incident {
     pub clock: String,
-    /// `goal`, `own_goal`, `penalty`, `missed_penalty`, `yellow`, `red`
+    /// `goal`, `cancelled_goal`, `own_goal`, `penalty`, `missed_penalty`, `yellow`, `red`
     pub kind: String,
     pub home: bool,
     pub player: String,

@@ -92,14 +92,17 @@ import java.time.format.DateTimeFormatter
 
 private val PAGE = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 110.dp)
 
-/** The answer of the server for a page: again every [every] ms while the page is visible. */
+/**
+ * The answer of the server for a page: again every [every] ms while the page is visible, and after a change of [again].
+ * Then the old answer stays until the new one comes. After a change of [keys], the page is another one.
+ */
 private class Loaded<T>(val value: T?, val error: String?)
 
 @Composable
-private fun <T> load(model: AppModel, vararg keys: Any?, every: Long = 0, read: suspend (Api) -> T): Loaded<T> {
+private fun <T> load(model: AppModel, vararg keys: Any?, every: Long = 0, again: Any? = null, read: suspend (Api) -> T): Loaded<T> {
     var result by remember(*keys) { mutableStateOf(Loaded<T>(null, null)) }
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(*keys) {
+    LaunchedEffect(*keys, again) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             do {
                 var value: T? = null
@@ -668,7 +671,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
         }
         return
     }
-    val details = if (e.kind == "match" && e.sport != "tennis") load(model, id, e.status, e.clock) { it.details(id) }.value?.details else null
+    val details = if (e.kind == "match" && e.sport != "tennis") load(model, id, again = e.seq) { it.details(id) }.value?.details else null
     Page(listOf(e.source)) {
         problem(loaded.error)
         val old = loaded.value == null && loaded.error == null && e.status != Status.FINISHED
@@ -717,7 +720,7 @@ fun EventScreen(state: LocalState, model: AppModel, id: String) {
                 val source = state.league(e.league).source
                 val session = e.sessionStart?.takeIf { it > System.currentTimeMillis() }?.let { "${shortDay(local(it).toLocalDate())}, ${clock(it)}" }
                 val date = longDay(e.date()) + if (e.tbd == null) ", ${clock(e.start)}" else ""
-                listOf("Date" to date, "Next start" to session, "Round" to e.round, "Place" to e.venue, "TV" to e.tv, "Source" to source)
+                listOf("Date" to date, "Next start" to session, "Round" to e.round, "Place" to e.venue, "TV" to e.tv, "Attendance" to details?.attendance.takeIf { it != "0" }, "Source" to source)
                     .filter { !it.second.isNullOrEmpty() }.forEachIndexed { i, (k, v) ->
                         if (i > 0) Line()
                         Row(Modifier.padding(14.dp), Arrangement.spacedBy(14.dp)) {
@@ -773,13 +776,13 @@ private fun BigSide(s: Side, modifier: Modifier, model: AppModel) =
         if (s.record.isNotEmpty()) Text(s.record, color = Kea.colors.dim, fontSize = 12.sp)
     }
 
-private val SIGNS = mapOf("goal" to "⚽", "own_goal" to "⚽ OG", "penalty" to "⚽ P", "missed_penalty" to "✕ P", "yellow" to "🟨", "red" to "🟥", "sub" to "⇄")
+private val SIGNS = mapOf("goal" to "⚽", "cancelled_goal" to "⚽ ✕", "own_goal" to "⚽ OG", "penalty" to "⚽ P", "missed_penalty" to "✕ P", "yellow" to "🟨", "red" to "🟥", "sub" to "⇄")
 
 private class PlayLine(val clock: String, val kind: String, val home: Boolean, val text: String)
 
 private fun LazyListScope.timeline(e: Event, d: Details?) {
     val plays = d?.plays?.map { PlayLine(it.clock, it.kind, it.home, listOf(it.text, it.score).filter(String::isNotEmpty).joinToString("  ")) }?.ifEmpty { null }
-        ?: e.incidents.map { PlayLine(it.clock, it.kind, it.home, it.player) }
+        ?: e.incidents.map { PlayLine(it.clock, it.kind, it.home, if (it.kind == "cancelled_goal") "Goal cancelled: ${it.player}" else it.player) }
     if (plays.isEmpty()) return
     item { Heading("Timeline") }
     item {

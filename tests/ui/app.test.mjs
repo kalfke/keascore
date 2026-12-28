@@ -192,12 +192,13 @@ test("the matches of a day, with the filter for live ones", async () => {
 });
 
 test("a match page shows the score first, and then the details", async () => {
-  game = { ...match("m", "live", now), seq: 1, incidents: [{ clock: "5'", kind: "goal", home: true, player: "Scorer" }], round: "", tv: "" };
+  game = { ...match("m", "live", now), seq: 1, incidents: [{ clock: "5'", kind: "goal", home: true, player: "Scorer" }, { clock: "7'", kind: "cancelled_goal", home: false, player: "Late" }], round: "", tv: "" };
   Object.assign(game.home, { score: "1" });
   Object.assign(game.away, { score: "0" });
   await open("#/event/m");
   assert.match(page.main.text, /1 - 0/);
   assert.match(page.main.text, /Scorer/);
+  assert.match(page.main.text, /7' ⚽ ✕ Goal cancelled: Late/);
   assert.doesNotMatch(page.main.text, /Statistics/);
   const player = (name) => ({ number: "9", name, position: "F", changed: false });
   details = { stats: [{ name: "shotsOnTarget", home: "3", away: "1" }], plays: [], attendance: "0",

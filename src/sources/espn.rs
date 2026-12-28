@@ -470,8 +470,11 @@ fn tennis(league: &League, e: &Value) -> Vec<Event> {
             let (Some(home), Some(away)) = (side("home"), side("away")) else {
                 continue;
             };
-            // A place in the draw without a player yet
-            if home.name.is_empty() || away.name.is_empty() || home.name == "TBD" {
+            // A place in the draw without any player yet
+            if home.name.is_empty()
+                || away.name.is_empty()
+                || (home.name == "TBD" && away.name == "TBD")
+            {
                 continue;
             }
             m.kind = "match".into();
@@ -566,6 +569,20 @@ mod tests {
         };
         assert_eq!(goals(true), e.home.as_ref().unwrap().score);
         assert_eq!(goals(false), e.away.as_ref().unwrap().score);
+    }
+
+    #[test]
+    fn a_tennis_player_can_wait_for_the_other_one() {
+        let side = |which: &str, name: &str| json!({"homeAway": which, "id": "1", "athlete": {"displayName": name}});
+        let game = |id: &str, home: &str, away: &str| {
+            json!({"id": id, "date": "2026-12-28T12:00Z", "status": {"type": {"state": "pre"}},
+                "competitors": [side("home", home), side("away", away)]})
+        };
+        let root = json!({"events": [{"name": "Open", "groupings": [{"grouping": {"slug": "mens-singles"}, "competitions": [
+            game("1", "TBD", "Ann"), game("2", "Ann", "TBD"), game("3", "TBD", "TBD"), game("4", "", "Ann")]}]}]});
+        let all = events(&catalog::league("tennis/atp").unwrap(), &root);
+        let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["TBD - Ann", "Ann - TBD"]);
     }
 
     #[test]
@@ -783,7 +800,7 @@ mod tests {
             all.into_iter().map(|e| e.name).collect()
         };
         assert_eq!(names("tennis/atp"), ["A - B"]);
-        assert_eq!(names("tennis/wta"), ["C - B"]);
+        assert_eq!(names("tennis/wta"), ["C - B", "TBD - B"]);
     }
 
     #[test]

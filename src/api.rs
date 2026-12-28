@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -179,7 +179,7 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
             Status::Finished if *at < end => 15 * MINUTE,
             _ => ttl,
         };
-        let key = format!("details2:{}:{:?}", e.id, e.status);
+        let key = format!("details3:{}:{:?}", e.id, e.status);
         let id = id.to_owned();
         let league = e.league.clone();
         let fetch = st.fetch.clone();
@@ -187,12 +187,41 @@ async fn details(State(st): State<AppState>, Query(q): Query<Id>) -> ApiResult<J
             let root = fetch.json(&espn::summary_url(&league, &id)).await?;
             Ok((clock::now(), espn_details::details(&root)))
         };
-        found = Some(cached(&st, &key, ttl, read).await?.1);
+        let mut d = cached(&st, &key, ttl, read).await?.1;
+        espn_details::add_cancelled(&mut d, &e.incidents);
+        found = Some(d);
     }
     Ok(Json(json!({ "details": found })))
 }
 
+/// The answers of the sources that are read for a page: one turn for each key, and its last error.
+#[derive(Default)]
+pub struct Pages(std::sync::Mutex<std::collections::HashMap<String, Arc<Turn>>>);
+
+type Turn = tokio::sync::Mutex<Option<(i64, String)>>;
+
+impl Pages {
+    fn turn(&self, key: &str) -> Arc<Turn> {
+        let mut all = self.0.lock().unwrap();
+        // The old ones have no use, except those that somebody waits for.
+        if all.len() > 1000 {
+            all.retain(|_, t| Arc::strong_count(t) > 1);
+        }
+        all.entry(key.to_owned()).or_default().clone()
+    }
+
+    /// Tests: forgets the errors.
+    #[cfg(test)]
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+/// After an error, an open page must not ask the source again each 30 s.
+const RETRY: i64 = 5 * MINUTE;
+
 /// Runs `read` only when the last answer is older than its `ttl`. An older answer is better than no answer.
+/// 2 clients with the same page make one request.
 async fn cached<T, F, Fut>(
     st: &AppState,
     key: &str,
@@ -210,19 +239,27 @@ where
         value: T,
     }
     let key = format!("cache:{key}");
+    let turn = st.pages.turn(&key);
+    let mut failed = turn.lock().await;
     let now = clock::now();
     let kept: Option<Kept<T>> = db::get(&st.store.db, &key).await?;
-    match kept {
-        Some(k) if now - k.at < ttl(&k.value) => Ok(k.value),
-        old => match read().await {
+    match (kept, &*failed) {
+        (Some(k), _) if now - k.at < ttl(&k.value) => Ok(k.value),
+        (old, Some((at, error))) if now - at < RETRY => old
+            .map(|k| k.value)
+            .ok_or_else(|| ApiError::Source(error.clone())),
+        (old, _) => match read().await {
             Ok(value) => {
+                *failed = None;
                 let kept = Kept { at: now, value };
                 db::set(&st.store.db, &key, &kept).await?;
                 Ok(kept.value)
             }
-            Err(e) => old
-                .map(|k| k.value)
-                .ok_or_else(|| ApiError::Source(format!("{e:#}"))),
+            Err(e) => {
+                let error = format!("{e:#}");
+                *failed = Some((now, error.clone()));
+                old.map(|k| k.value).ok_or(ApiError::Source(error))
+            }
         },
     }
 }

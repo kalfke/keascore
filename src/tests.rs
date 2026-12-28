@@ -1142,6 +1142,7 @@ async fn the_last_backup_gives_only_results_and_is_asked_rarely() {
     s.put(e).await;
     let turn = async |t: i64| {
         s.state.fetch.no_pause().await;
+        s.state.pages.clear();
         s.state
             .sched
             .view(std::iter::once("football/nfl".to_owned()));
@@ -1221,10 +1222,12 @@ async fn tables_and_statistics_have_a_backup() {
     // An answer about other teams is not used.
     *mode.lock().unwrap() = "other league";
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
     assert_eq!(s.get(table).await["tables"], json!([]));
 
     *mode.lock().unwrap() = "down";
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
     let v = s.get(table).await;
     assert_eq!(v["source"], "SportScore");
     let row = &v["tables"][0]["rows"][0];
@@ -1470,6 +1473,7 @@ async fn a_source_error_does_not_replace_a_good_answer() {
     );
     *bad.lock().unwrap() = String::new();
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
     make_old(&s, 4).await;
     assert_eq!(s.get(&stats).await["leaders"].as_array().unwrap().len(), 1);
     *bad.lock().unwrap() = "/roster".into();
@@ -1479,6 +1483,7 @@ async fn a_source_error_does_not_replace_a_good_answer() {
     // The statistics of a match that was read soon after its end stay on the next day.
     *bad.lock().unwrap() = String::new();
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
     let first = s.get("/api/v1/details?id=espn:1").await;
     assert!(first["details"].is_object());
     e.start -= 2 * 86_400_000;
@@ -1761,6 +1766,7 @@ async fn the_page_of_a_team_has_its_competitions_tables_and_statistics() {
     assert_eq!(s.call("GET", &stats, None).await.0, StatusCode::BAD_GATEWAY);
     *down.lock().unwrap() = false;
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
 
     let v = s.get(&tables).await;
     let found: Vec<_> = v["leagues"]
@@ -2085,6 +2091,7 @@ async fn a_damaged_file_is_asked_for_again_in_full() {
     *good.lock().unwrap() = true;
     assert!(s.state.fetch.json_if_new(url).await.is_err(), "a pause");
     s.state.fetch.no_pause().await;
+    s.state.pages.clear();
     assert!(s.state.fetch.json_if_new(url).await.unwrap().is_some());
     assert_eq!(tags().await, 1);
 }
@@ -2427,4 +2434,47 @@ async fn the_bell_of_a_match_goes_with_its_last_favorite() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_failed_page_is_not_asked_for_each_time() {
+    let log = Log::default();
+    let l = log.clone();
+    let s = Server::with_sources(move |url| {
+        l.lock().unwrap().push(url.to_owned());
+        (404, vec![])
+    })
+    .await;
+    s.put(game(
+        "espn:1",
+        (CHELSEA, "1"),
+        ("soccer:1", "0"),
+        Status::Finished,
+    ))
+    .await;
+    for _ in 0..5 {
+        s.call("GET", "/api/v1/details?id=espn:1", None).await;
+    }
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn two_clients_make_one_request() {
+    let log = Log::default();
+    let l = log.clone();
+    let s = Server::with_sources(move |url| {
+        l.lock().unwrap().push(url.to_owned());
+        (200, sample("espn_summary_soccer.json"))
+    })
+    .await;
+    s.put(game(
+        "espn:1",
+        (CHELSEA, "1"),
+        ("soccer:1", "0"),
+        Status::Finished,
+    ))
+    .await;
+    let get = || s.call("GET", "/api/v1/details?id=espn:1", None);
+    tokio::join!(get(), get(), get());
+    assert_eq!(log.lock().unwrap().len(), 1);
 }

@@ -282,6 +282,8 @@ data class Details(
     val stats: List<Stat> = emptyList(),
     val lineups: List<Lineup> = emptyList(),
     val plays: List<Play> = emptyList(),
+    /** Empty or "0": not known */
+    val attendance: String = "",
 )
 
 @Serializable

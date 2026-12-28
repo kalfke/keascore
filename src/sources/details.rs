@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{flag, list, text};
+use crate::{diff::minute, model::Incident};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Details {
@@ -41,11 +42,46 @@ pub struct Player {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Play {
     pub clock: String,
-    /// `goal`, `yellow`, `red`, `sub`, `score`
+    /// The kinds of an `Incident`, `sub`, `score`
     pub kind: String,
     pub home: bool,
     pub text: String,
     pub score: String,
+}
+
+fn cancelled_goal(clock: String, home: bool, who: &str) -> Play {
+    let text = format!("Goal cancelled: {who}");
+    Play {
+        clock,
+        kind: "cancelled_goal".into(),
+        home,
+        text: text.trim_end_matches([':', ' ']).into(),
+        score: String::new(),
+    }
+}
+
+/// The cancelled goals that only the live scores showed. They go below the events before them.
+pub fn add_cancelled(d: &mut Details, incidents: &[Incident]) {
+    if d.plays.is_empty() {
+        return; // the page shows the incidents
+    }
+    for home in [true, false] {
+        let known = d
+            .plays
+            .iter()
+            .filter(|p| p.kind == "cancelled_goal" && p.home == home);
+        let known = known.count();
+        let ours = incidents
+            .iter()
+            .filter(|i| i.kind == "cancelled_goal" && i.home == home);
+        for i in ours.skip(known) {
+            let time = minute(&i.clock);
+            let later = d.plays.iter().position(|p| minute(&p.clock) > time);
+            let at = later.unwrap_or(d.plays.len());
+            d.plays
+                .insert(at, cancelled_goal(i.clock.clone(), home, &i.player));
+        }
+    }
 }
 
 pub fn details(root: &Value) -> Details {
@@ -113,10 +149,24 @@ pub fn details(root: &Value) -> Details {
     }
     out.lineups.sort_by_key(|l| !l.home);
 
+    let mut times = Vec::new();
+    let time = |v: &Value| {
+        let value = v["clock"]["value"].as_f64().unwrap_or(0.0);
+        (v["period"]["number"].as_i64().unwrap_or(0), value)
+    };
     for k in list(root, "/keyEvents") {
         let t = text(k, "/type/type");
+        if flag(k, "/shootout") {
+            continue;
+        }
         let kind = if flag(k, "/scoringPlay") {
-            "goal"
+            match t.as_str() {
+                "own-goal" => "own_goal",
+                t if t.starts_with("penalty") => "penalty",
+                _ => "goal",
+            }
+        } else if t.starts_with("penalty") {
+            "missed_penalty"
         } else if t.contains("yellow") {
             "yellow"
         } else if t.contains("red") {
@@ -143,6 +193,28 @@ pub fn details(root: &Value) -> Details {
             text: line,
             score: String::new(),
         });
+        times.push(time(k));
+    }
+    // A goal that the video referee cancelled is only in the commentary, and its team has no id.
+    let home_name = competitors.iter().find(|c| c["homeAway"] == "home");
+    let home_name = home_name.map_or(String::new(), |c| text(c, "/team/displayName"));
+    let deleted = list(root, "/commentary").iter().map(|c| &c["play"]);
+    for p in deleted.filter(|p| {
+        p["type"]["type"] == "deleted-after-review"
+            && text(p, "/text").to_uppercase().starts_with("GOAL")
+    }) {
+        let later = times.iter().position(|t| *t > time(p));
+        let at = later.unwrap_or(times.len());
+        times.insert(at, time(p));
+        let who = text(p, "/participants/0/athlete/displayName");
+        out.plays.insert(
+            at,
+            cancelled_goal(
+                text(p, "/clock/displayValue"),
+                text(p, "/team/displayName") == home_name,
+                &who,
+            ),
+        );
     }
     for p in list(root, "/scoringPlays") {
         let period = text(p, "/period/number");
@@ -921,5 +993,80 @@ mod tests {
         assert!(zones("hockey/nhl", root(8, false)).is_empty(), "too small");
         assert!(zones("basketball/wnba", root(15, false)).is_empty());
         assert_eq!(zones("soccer/eng.1", root(3, true)), ["Relegation"; 3]);
+    }
+
+    #[test]
+    fn each_kind_of_goal_has_its_sign() {
+        let key = |kind: &str, scored: bool, shootout: bool| json!({"type": {"type": kind}, "scoringPlay": scored, "shootout": shootout});
+        let root = json!({"keyEvents": [
+            key("goal", true, false),
+            key("goal---header", true, false),
+            key("own-goal", true, false),
+            key("penalty---scored", true, false),
+            key("penalty---saved", false, false),
+            key("penalty---scored", true, true),
+            key("penalty---missed", false, true),
+            key("red-card", false, false),
+        ]});
+        let kinds: Vec<String> = details(&root).plays.into_iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "goal",
+                "goal",
+                "own_goal",
+                "penalty",
+                "missed_penalty",
+                "red"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_goal_is_in_the_timeline() {
+        let key = |minute: i64, kind: &str| {
+            json!({"type": {"type": kind}, "scoringPlay": kind == "goal", "period": {"number": 1},
+                "clock": {"value": minute * 60, "displayValue": format!("{minute}'")}, "team": {"id": "239"},
+                "participants": [{"athlete": {"displayName": "A"}}]})
+        };
+        let deleted = |text: &str| {
+            json!({"play": {"type": {"type": "deleted-after-review"}, "text": text, "period": {"number": 1},
+                "clock": {"value": 1800, "displayValue": "30'"}, "team": {"displayName": "Torino"},
+                "participants": [{"athlete": {"displayName": "Giovanni Simeone"}}, {"athlete": {"displayName": "B"}}]}})
+        };
+        let root = json!({
+            "header": {"competitions": [{"competitors": [{"homeAway": "home", "team": {"id": "239", "displayName": "Torino"}}]}]},
+            "keyEvents": [key(10, "goal"), key(40, "yellow-card")],
+            "commentary": [{"text": "Kick-off"}, deleted("GOAL OVERTURNED BY VAR: ..."), deleted("Card overturned")]});
+        let mut d = details(&root);
+        let list = |d: &Details| -> Vec<String> {
+            d.plays
+                .iter()
+                .map(|p| format!("{} {} {}", p.clock, p.home, p.text))
+                .collect()
+        };
+        let simeone = "30' true Goal cancelled: Giovanni Simeone";
+        assert_eq!(list(&d), ["10' true A", simeone, "40' true A"]);
+
+        // The live scores saw the same one, and one of the other team.
+        let seen = |home, clock: &str| Incident {
+            clock: clock.into(),
+            kind: "cancelled_goal".into(),
+            home,
+            player: String::new(),
+        };
+        add_cancelled(&mut d, &[seen(true, "31'"), seen(false, "35'")]);
+        assert_eq!(
+            list(&d),
+            [
+                "10' true A",
+                simeone,
+                "35' false Goal cancelled",
+                "40' true A"
+            ]
+        );
+        let mut none = Details::default();
+        add_cancelled(&mut none, &[seen(true, "31'")]);
+        assert!(none.plays.is_empty());
     }
 }

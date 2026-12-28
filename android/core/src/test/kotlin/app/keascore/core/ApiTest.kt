@@ -50,7 +50,9 @@ class ApiTest {
             """{"details":{"stats":[{"name":"Fouls","home":"4","away":"2"}],"lineups":[{"home":true,"formation":"4-3-3",
             "starters":[{"name":"A","number":"1","position":"G","changed":false}],"bench":[]}],"plays":[{"clock":"7'","kind":"goal"}],"attendance":"9"}}""",
         )
-        assertEquals("4-3-3", api.details("espn:1").details!!.lineups.single().formation)
+        val details = api.details("espn:1").details!!
+        assertEquals("4-3-3", details.lineups.single().formation)
+        assertEquals("9", details.attendance)
         answer("""{"details":null}""")
         assertNull(api.details("espn:2").details)
         answer("""{"league":{},"events":[],"tables":[{"name":"T","columns":["P"],"rows":[{"id":"x","name":"N","logo":"","values":["3"],"color":""}]}]}""")

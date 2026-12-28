@@ -273,6 +273,7 @@ impl Fetcher {
     }
 
     /// The JSON of an answer. Something else can be a hidden block, so the host gets a pause.
+    /// An empty answer is none: some sources have nothing to say at times.
     async fn read(&self, url: &str, body: &[u8]) -> Result<serde_json::Value> {
         let value = parse(url, body);
         let host = reqwest::Url::parse(url)?;
@@ -283,7 +284,7 @@ impl Fetcher {
         let mut state = state.lock().await;
         if value.is_ok() {
             state.unreadable = 0;
-        } else {
+        } else if !body.is_empty() {
             // The status was good, so `failures` starts at 0 each time.
             state.failures = state.unreadable;
             state.unreadable += 1;
@@ -671,17 +672,18 @@ mod tests {
         let answer = |url: &str| match url {
             u if u.ends_with("/ok") => (200, b"{}".to_vec()),
             u if u.ends_with("/none") => (404, vec![]),
+            u if u.ends_with("/empty") => (200, vec![]),
             u if u.ends_with("/page") => (200, b"<html>".to_vec()),
             u if u.ends_with("/moved") => (302, vec![]),
             _ => (429, vec![]),
         };
         let f = fetcher(&dir, answer).await;
         let base = "https://statsapi.mlb.com";
-        for path in ["ok", "none", "page", "moved", "busy"] {
+        for path in ["ok", "none", "empty", "page", "moved", "busy"] {
             let _ = f.json(&format!("{base}/{path}")).await;
             assert_eq!(
                 f.is_ready("statsapi.mlb.com"),
-                matches!(path, "ok" | "none"),
+                matches!(path, "ok" | "none" | "empty"),
                 "{path}"
             );
             f.no_pause().await;
@@ -691,7 +693,7 @@ mod tests {
         let days = f.history().await.unwrap();
         assert_eq!(days.len(), 1);
         let d = &days[0];
-        assert_eq!((d.requests, d.errors, d.refused), (6, 2, 1));
+        assert_eq!((d.requests, d.errors, d.refused), (7, 2, 1));
         assert!(d.error.starts_with("HTTP 429") && d.error_at > 0, "{d:?}");
         assert_eq!(d.day, today());
     }

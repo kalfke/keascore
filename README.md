@@ -53,7 +53,8 @@ All requests go through `src/fetch.rs`:
   All soccer matches of a day are one request. Golf is read each 5 minutes;
 * a page that opens asks for new scores first, if the last ones are older than 20 s (a match), 45 s (a team or
   a competition), 90 s (a day) or some minutes (golf and practice). It waits 4 s at most, and then it shows what the server has;
-* match details and tables are read when somebody opens them, and then kept;
+* match details and tables are read when somebody opens them, and then kept. After an error, the next try is 5 minutes
+  later. When 2 clients open the same page, there is one request;
 * each logo is read once.
 
 The page **Settings → Sources** shows the requests of today, the requests, errors and
