@@ -2083,6 +2083,8 @@ async fn a_damaged_file_is_asked_for_again_in_full() {
     assert!(s.state.fetch.json_if_new(url).await.is_err());
     assert_eq!(tags().await, 0);
     *good.lock().unwrap() = true;
+    assert!(s.state.fetch.json_if_new(url).await.is_err(), "a pause");
+    s.state.fetch.no_pause().await;
     assert!(s.state.fetch.json_if_new(url).await.unwrap().is_some());
     assert_eq!(tags().await, 1);
 }

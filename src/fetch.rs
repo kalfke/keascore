@@ -4,7 +4,11 @@
 //! * a limit for each host and day, which a restart does not reset;
 //! * ETag and Last-Modified, so an unchanged file is not sent again;
 //! * after a 429 or 403, and after repeated errors, no request to that host for a while. The
-//!   wait gets longer each time, and `Retry-After` is obeyed.
+//!   wait gets longer each time, and `Retry-After` is obeyed;
+//! * a refusal of one address of ESPN's API stops the requests to the other one too;
+//! * a redirect or a page that is not JSON counts as an error: it can be a hidden block.
+//!
+//! The table `source_days` keeps the numbers of each day.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -100,6 +104,8 @@ pub struct HostState {
     pub blocked_until: i64,
     pub last: i64,
     pub last_error: String,
+    /// How many answers in a row were not JSON
+    pub unreadable: u32,
 }
 
 #[derive(Serialize)]
@@ -108,6 +114,19 @@ pub struct HostReport {
     pub per_day: u32,
     #[serde(flatten)]
     pub state: HostState,
+}
+
+/// The requests to one source on one day. `errors` are without the refused ones (429 and 403).
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct SourceDay {
+    pub host: String,
+    pub day: String,
+    pub requests: i64,
+    pub errors: i64,
+    pub refused: i64,
+    /// The last error of the day
+    pub error: String,
+    pub error_at: i64,
 }
 
 pub struct Fetcher {
@@ -143,6 +162,17 @@ impl Fetcher {
             let state: HostState = db::get(&db, &format!("host:{}", l.host))
                 .await?
                 .unwrap_or_default();
+            // The first start with the history: the requests of today are known.
+            if state.today > 0 {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO source_days (host, day, requests) VALUES (?, ?, ?)",
+                )
+                .bind(l.host)
+                .bind(&state.day)
+                .bind(state.today)
+                .execute(&db)
+                .await?;
+            }
             seen.insert(l.host, state.clone());
             hosts.insert(l.host, Arc::new(Mutex::new(state)));
         }
@@ -190,13 +220,88 @@ impl Fetcher {
     /// The caller then keeps its job for later.
     pub fn is_ready(&self, host: &str) -> bool {
         let now = clock::now();
+        if self.refused_until(host, now).is_some() {
+            return false;
+        }
         let blocked = |r: &HostReport| now < r.state.blocked_until || r.state.today >= r.per_day;
         !self.report().iter().any(|r| r.host == host && blocked(r))
     }
 
+    /// The end of the pause, if this source or another address of the same owner refused a request.
+    fn refused_until(&self, host: &str, now: i64) -> Option<i64> {
+        let same = |h: &str| h == host || is_espn_api(h) && is_espn_api(host);
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|(h, s)| same(h) && s.is_refused() && now < s.blocked_until)
+            .map(|(_, s)| s.blocked_until)
+            .max()
+    }
+
+    /// The days of the last month, the newest first.
+    pub async fn history(&self) -> Result<Vec<SourceDay>> {
+        let from = clock::today() - jiff::Span::new().days(30);
+        let sql = "SELECT * FROM source_days WHERE day > ? ORDER BY day DESC, host";
+        let rows = sqlx::query_as(sql).bind(from.to_string());
+        Ok(rows.fetch_all(&self.db).await?)
+    }
+
+    /// Adds to the numbers of the day. `failed`: the request ended with an error.
+    async fn count(
+        &self,
+        host: &str,
+        state: &HostState,
+        requests: u32,
+        failed: bool,
+    ) -> Result<()> {
+        let refused = failed && state.is_refused();
+        sqlx::query(
+            "INSERT INTO source_days (host, day, requests, errors, refused, error, error_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(host, day) DO UPDATE SET requests = requests + ?3, errors = errors + ?4, refused = refused + ?5,
+                error = CASE WHEN ?7 > 0 THEN ?6 ELSE error END, error_at = max(error_at, ?7)",
+        )
+        .bind(host)
+        .bind(&state.day)
+        .bind(requests)
+        .bind(failed && !refused)
+        .bind(refused)
+        .bind(if failed { state.last_error.as_str() } else { "" })
+        .bind(if failed { clock::now() } else { 0 })
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// The JSON of an answer. Something else can be a hidden block, so the host gets a pause.
+    async fn read(&self, url: &str, body: &[u8]) -> Result<serde_json::Value> {
+        let value = parse(url, body);
+        let host = reqwest::Url::parse(url)?;
+        let host = host.host_str().unwrap_or_default();
+        let Some((host, state)) = self.hosts.get_key_value(host) else {
+            return value;
+        };
+        let mut state = state.lock().await;
+        if value.is_ok() {
+            state.unreadable = 0;
+        } else {
+            // The status was good, so `failures` starts at 0 each time.
+            state.failures = state.unreadable;
+            state.unreadable += 1;
+            state.failed(None, "the answer is not JSON".into());
+            self.keep(host, &state).await?;
+            self.count(host, &state, 0, true).await?;
+        }
+        value
+    }
+
+    async fn keep(&self, host: &'static str, state: &HostState) -> Result<()> {
+        self.seen.lock().unwrap().insert(host, state.clone());
+        db::set(&self.db, &format!("host:{host}"), state).await
+    }
+
     pub async fn json(&self, url: &str) -> Result<serde_json::Value> {
         match self.get(url, false).await? {
-            Answer::New(b) => parse(url, &b),
+            Answer::New(b) => self.read(url, &b).await,
             Answer::Unchanged => bail!("{url}: unexpected 304"),
         }
     }
@@ -214,7 +319,7 @@ impl Fetcher {
     pub async fn json_if_new(&self, url: &str) -> Result<Option<serde_json::Value>> {
         match self.get(url, true).await? {
             Answer::New(b) => {
-                let value = parse(url, &b);
+                let value = self.read(url, &b).await;
                 if value.is_err() {
                     self.forget(url).await?;
                 }
@@ -281,6 +386,15 @@ impl Fetcher {
             state.day = today();
             state.today = 0;
         }
+        if let Some(until) = self
+            .refused_until(limits.host, now)
+            .filter(|_| now >= state.blocked_until)
+        {
+            let s = (until - now) / 1000;
+            bail!(
+                "{host}: waiting {s} s, because another address of this source refused a request"
+            );
+        }
         if now < state.blocked_until {
             let s = (state.blocked_until - now) / 1000;
             bail!(
@@ -307,6 +421,7 @@ impl Fetcher {
             None
         };
         state.today += 1;
+        let failures = state.failures;
         let sent = match fake {
             Some(answer) => Ok(answer),
             None => send(&self.client, parsed.clone(), known).await,
@@ -333,7 +448,10 @@ impl Fetcher {
             }
             Ok((s, _, retry, _)) => {
                 // Other 4xx: this one address is wrong, and the host is well.
+                // A redirect can lead to a page for a block. A logo can have a new address.
+                let moved = s.is_redirection() && !parsed.path().ends_with(".png");
                 if s.is_server_error()
+                    || moved
                     || matches!(s, StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN)
                 {
                     let secs = retry.and_then(|r| r.parse().ok());
@@ -342,8 +460,9 @@ impl Fetcher {
                 Err(anyhow!("{host}{}: HTTP {s}", clean_path(parsed.path())))
             }
         };
-        self.seen.lock().unwrap().insert(limits.host, state.clone());
-        db::set(&self.db, &format!("host:{}", limits.host), &*state).await?;
+        self.keep(limits.host, &state).await?;
+        let failed = state.failures > failures;
+        self.count(limits.host, &state, 1, failed).await?;
         result
     }
 }
@@ -378,7 +497,17 @@ async fn send(
     Ok((status, tag, retry, body.to_vec()))
 }
 
+/// ESPN has one address for the scores, and one for golf.
+fn is_espn_api(host: &str) -> bool {
+    host.ends_with(".api.espn.com")
+}
+
 impl HostState {
+    /// The last error is a 429 or a 403.
+    fn is_refused(&self) -> bool {
+        self.last_error.starts_with("HTTP 429") || self.last_error.starts_with("HTTP 403")
+    }
+
     fn failed(&mut self, http: Option<(StatusCode, Option<i64>)>, error: String) {
         self.failures += 1;
         self.last_error = error;
@@ -527,5 +656,113 @@ mod tests {
         assert!(err(f.get("https://www.thesportsdb.com/x", false).await).contains("waiting"));
         assert!(!f.is_ready("raw.githubusercontent.com") && !f.is_ready("www.thesportsdb.com"));
         assert!(f.is_ready("site.api.espn.com"));
+    }
+
+    async fn fetcher(dir: &tempfile::TempDir, answer: fn(&str) -> (u16, Vec<u8>)) -> Fetcher {
+        let db = db::connect(dir.path()).await.unwrap();
+        let f = Fetcher::new(db, true).await.unwrap();
+        assert!(f.fake.set(Box::new(answer)).is_ok());
+        f
+    }
+
+    #[tokio::test]
+    async fn the_history_stays_after_a_new_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = |url: &str| match url {
+            u if u.ends_with("/ok") => (200, b"{}".to_vec()),
+            u if u.ends_with("/none") => (404, vec![]),
+            u if u.ends_with("/page") => (200, b"<html>".to_vec()),
+            u if u.ends_with("/moved") => (302, vec![]),
+            _ => (429, vec![]),
+        };
+        let f = fetcher(&dir, answer).await;
+        let base = "https://statsapi.mlb.com";
+        for path in ["ok", "none", "page", "moved", "busy"] {
+            let _ = f.json(&format!("{base}/{path}")).await;
+            assert_eq!(
+                f.is_ready("statsapi.mlb.com"),
+                matches!(path, "ok" | "none"),
+                "{path}"
+            );
+            f.no_pause().await;
+        }
+        assert!(f.json(&format!("{base}/ok")).await.is_ok());
+        let f = fetcher(&dir, answer).await;
+        let days = f.history().await.unwrap();
+        assert_eq!(days.len(), 1);
+        let d = &days[0];
+        assert_eq!((d.requests, d.errors, d.refused), (6, 2, 1));
+        assert!(d.error.starts_with("HTTP 429") && d.error_at > 0, "{d:?}");
+        assert_eq!(d.day, today());
+    }
+
+    #[tokio::test]
+    async fn the_pause_after_a_page_gets_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = |url: &str| {
+            (
+                200,
+                if url.ends_with("/ok") { "{}" } else { "<html>" }.into(),
+            )
+        };
+        let f = fetcher(&dir, answer).await;
+        let wait = async |path: &str| {
+            let _ = f.json(&format!("https://statsapi.mlb.com/{path}")).await;
+            let until = f
+                .report()
+                .iter()
+                .find(|r| r.host == "statsapi.mlb.com")
+                .unwrap()
+                .state
+                .blocked_until;
+            f.no_pause().await;
+            (until - clock::now() + 500) / 1000
+        };
+        assert_eq!(
+            (wait("a").await, wait("a").await, wait("a").await),
+            (60, 120, 240)
+        );
+        assert!(wait("ok").await < 0);
+        assert_eq!(wait("a").await, 60);
+    }
+
+    #[tokio::test]
+    async fn the_first_start_knows_the_requests_of_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::connect(dir.path()).await.unwrap();
+        let state = HostState {
+            day: today(),
+            today: 428,
+            ..Default::default()
+        };
+        db::set(&db, "host:site.api.espn.com", &state)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let f = Fetcher::new(db.clone(), true).await.unwrap();
+            assert_eq!(f.history().await.unwrap()[0].requests, 428);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_espn_stops_both_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = |url: &str| {
+            if url.contains("site.api") {
+                (403, vec![])
+            } else {
+                (200, b"{}".to_vec())
+            }
+        };
+        let f = fetcher(&dir, answer).await;
+        let golf = "https://site.web.api.espn.com/golf";
+        assert!(f.json(golf).await.is_ok());
+        assert!(f.json("https://site.api.espn.com/x").await.is_err());
+        let e = f.json(golf).await.unwrap_err().to_string();
+        assert!(e.contains("another address"), "{e}");
+        assert!(!f.is_ready("site.web.api.espn.com") && !f.is_ready("site.api.espn.com"));
+        assert!(f.is_ready("statsapi.mlb.com") && f.is_ready("a.espncdn.com"));
+        f.no_pause().await;
+        assert!(f.json(golf).await.is_ok());
     }
 }

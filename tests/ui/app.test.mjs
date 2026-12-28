@@ -39,6 +39,7 @@ const answers = {
   details: () => ({ details }),
   search: () => ({ leagues: [{ id: "l" }], teams: [{ id: "h", name: "Home", logo: "", league: "l" }] }),
   sources: () => ({ events: 5, teams: 2, checks: [{ ok: false, event_id: "next", title: "Home - Away", league: "l", start: now, source: "S", note: "other time" }],
+    history: [{ host: "b.example", day: "2026-12-28", requests: 9, errors: 1, refused: 2, error: "HTTP 429", error_at: now }, { host: "b.example", day: "2026-12-27", requests: 5, errors: 0, refused: 0, error: "", error_at: 0 }],
     hosts: [{ host: "a.example", today: 1, per_day: 9, last: now, blocked_until: 0 }, { host: "b.example", today: 9, per_day: 9, last: now, blocked_until: now + 6e4, last_error: "HTTP 429" }] }),
   day: () => ({ live: { soccer: 1 }, events: [match("live", "live", now), match("later", "scheduled", now + 1)] }),
   team: () => ({ team: { id: "h", name: "Home", logo: "", sport: "soccer" }, events: [] }),
@@ -222,7 +223,7 @@ test("search, the sources and a table", async () => {
   await open("#/search");
   assert.match(page.main.text, /Write the name/);
   await open("#/sources");
-  for (const text of [/HTTP 429/, /1 of 9 today/, /other time/]) assert.match(page.main.text, text);
+  for (const text of [/HTTP 429/, /1 of 9 today/, /other time/, /14 requests, 1 errors, 2 refused/, /2026-12-27/]) assert.match(page.main.text, text);
 });
 
 test("a competition has one tab for each subject", async () => {

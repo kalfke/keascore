@@ -46,6 +46,8 @@ All requests go through `src/fetch.rs`:
 * one request at a time for each host, with a pause between requests (2 s for ESPN, 7.5 s for TheSportsDB);
 * a limit for each host and day, which a restart does not reset;
 * after a 429 or 403, no request for 15 minutes, then 30, up to 1 day; `Retry-After` is obeyed;
+* a refusal of one address of ESPN's API also stops the requests to the other one;
+* a redirect or a page that is not JSON counts as an error, because it can be a hidden block;
 * calendars are read 1 or 2 times a day;
 * scores are read each 60 s, and only while a *followed* event runs or somebody looks at the page of today.
   All soccer matches of a day are one request. Golf is read each 5 minutes;
@@ -54,7 +56,8 @@ All requests go through `src/fetch.rs`:
 * match details and tables are read when somebody opens them, and then kept;
 * each logo is read once.
 
-The page **Settings → Sources** shows the requests of today and all differences between two sources.
+The page **Settings → Sources** shows the requests of today, the requests, errors and
+refusals (429 and 403) of each day of the last month, and all differences between two sources.
 
 ## Configuration
 

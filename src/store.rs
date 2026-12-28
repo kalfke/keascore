@@ -323,6 +323,10 @@ async fn clean_db(db: &SqlitePool, now: i64) -> Result<()> {
     sqlx::query("DELETE FROM checks WHERE event_id NOT IN (SELECT id FROM events)")
         .execute(db)
         .await?;
+    sqlx::query("DELETE FROM source_days WHERE day < ?")
+        .bind(crate::clock::date(now - 90 * DAY).to_string())
+        .execute(db)
+        .await?;
     // The bells of old events
     sqlx::query(
         "DELETE FROM follows WHERE data ->> 'kind' = 'event' AND id NOT IN (SELECT id FROM events)",

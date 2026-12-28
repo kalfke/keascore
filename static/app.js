@@ -557,6 +557,20 @@ function settingsPage() {
   ];
 }
 
+/** The numbers of one source, and those of each day below. "Refused" is a rate limit or a block. */
+function sourceDays(host, days) {
+  if (!days.length) return null;
+  const sum = (key) => days.reduce((n, d) => n + d[key], 0);
+  const [errors, refused] = [sum("errors"), sum("refused")];
+  const last = days.find((d) => d.error_at);
+  return h("details", { className: "usage" },
+    h("summary", { className: "set" }, h("div", { className: "grow" }, host,
+      last && h("small", {}, `Last error ${shortDay(new Date(last.error_at))}, ${clock(last.error_at)}: ${last.error}`)),
+    h("span", { className: refused ? "live" : "" }, `${sum("requests")} requests, ${errors} errors, ${refused} refused`)),
+    h("table", {}, h("tr", {}, ["Day", "", "Requests", "Errors", "Refused"].map((t) => h("th", {}, t))),
+      days.map((d) => h("tr", {}, [d.day, "", d.requests, d.errors, d.refused].map((v) => h("td", {}, String(v)))))));
+}
+
 async function sourcesPage() {
   tabs([{ name: "Notifications", href: "#/settings" }, { name: "Sources", href: "#/sources", on: true }]);
   const s = await api("sources");
@@ -567,6 +581,8 @@ async function sourcesPage() {
     h("section", { className: "card" }, s.hosts.map((x) => h("div", { className: "set" }, h("div", { className: "grow" }, x.host,
       h("small", { className: x.blocked_until > now ? "live" : "" }, x.blocked_until > now ? `Waits until ${clock(x.blocked_until)}: ${x.last_error}` : x.last ? `Last request ${clock(x.last)}` : "Not used yet")),
       h("span", {}, `${x.today} of ${x.per_day} today`)))),
+    h("h2", {}, "Requests of the last 30 days"),
+    h("section", { className: "card" }, s.hosts.map(({ host }) => sourceDays(host, s.history.filter((d) => d.host === host)))),
     h("h2", {}, "Differences"),
     bad.length ? h("section", { className: "card" }, bad.map((c) => h("a", { className: "set", href: link("event", c.event_id) }, h("div", { className: "grow" }, c.title, h("small", {}, `${league(c.league).name} · ${shortDay(new Date(c.start))} · ${c.source}: ${c.note}`))))) : empty("The sources agree."),
   ];

@@ -137,3 +137,4 @@ select:disabled { color: var(--dim); }
 @media (max-width: 520px) { .brand span { display: none; } }
 @media (min-width: 760px) { main { gap: 14px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.usage + .usage { border-top: 1px solid var(--line); } .usage summary { cursor: pointer; } .usage summary > span { margin-left: auto; text-align: right; } .usage summary:hover { background: var(--card2); }

@@ -806,6 +806,7 @@ async fn changes(st: &AppState, q: &SyncQuery) -> Value {
 
 async fn sources(State(st): State<AppState>) -> ApiResult<Json<Value>> {
     let rows = audit::rows(&st.store.db).await?;
+    let history = st.fetch.history().await?;
     let inner = st.store.read().await;
     let checks: Vec<_> = rows
         .iter()
@@ -820,6 +821,7 @@ async fn sources(State(st): State<AppState>) -> ApiResult<Json<Value>> {
         .collect();
     Ok(Json(json!({
         "hosts": st.fetch.report(),
+        "history": history,
         "checks": checks,
         "events": inner.events.len(),
         "teams": inner.teams.len(),
