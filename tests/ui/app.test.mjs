@@ -467,6 +467,21 @@ test("a switch of the settings changes only itself", async () => {
   assert.deepEqual(sent.at(-1), { reminder_minutes: 60 });
 });
 
+test("a switch goes back when the server does not save the change", async () => {
+  await open("#/settings");
+  const [input, minutes] = ["input", "select"].map((t) => page.main.all().find((n) => n.tag === t));
+  const [box, list] = [{ checked: false }, { value: "5" }];
+  fail = true;
+  input.listeners.change({ target: box });
+  assert.equal(minutes.disabled, true);
+  await settle();
+  minutes.listeners.change({ target: list });
+  await settle();
+  fail = false;
+  assert.deepEqual([box.checked, minutes.disabled, list.value], [true, false, "60"]);
+  assert.match(page.main.text, /No space left/);
+});
+
 test("no download button without a published app", () => {
   assert.notEqual(page.apk.hidden, false);
 });

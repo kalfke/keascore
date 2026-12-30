@@ -1,5 +1,5 @@
 import {
-  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isoDate, label, leaders, notifies, shares, shortDay, startOf, tableName, tablesOf, when,
+  SETTINGS, addDays, bellChange, byLeague, byStart, clock, entryDetail, headline, isFollowed, isGray, isoDate, label, leaders, notifies, shares, shortDay, startOf, tableName, tablesOf, when,
 } from "./view.js";
 
 const PATHS = {
@@ -157,7 +157,7 @@ function eventRow(e, withDay, withBell) {
   let body;
   if (e.home && e.away) {
     const side = (s, o) =>
-      h("div", { className: `side${e.status === "finished" && o.winner ? " lost" : ""}` },
+      h("div", { className: `side${isGray(e, s, o) ? " lost" : ""}` },
         logo(s.logo, s.name, 20), h("span", {}, s.name),
         e.sport === "tennis" && s.periods.map((p) => h("i", { className: "p" }, p)),
         h("b", { className: w.live ? "live" : "" }, s.score));
@@ -542,16 +542,25 @@ async function searchPage(q) {
 
 function settingsPage() {
   tabs([{ name: "Notifications", href: "#/settings", on: true }, { name: "Sources", href: "#/sources" }]);
-  const save = (change) => run(async () => setMe(await api("settings", change)));
-  const minutes = h("select", { "aria-label": "Minutes before the start", disabled: !state.settings.reminder, onchange: (ev) => save({ reminder_minutes: +ev.target.value }) },
+  // After an error, `undo` shows the setting that the server still has.
+  const save = (change, undo) => run(async () => {
+    try {
+      setMe(await api("settings", change));
+    } catch (e) {
+      undo();
+      throw e;
+    }
+  });
+  const minutes = h("select", { "aria-label": "Minutes before the start", disabled: !state.settings.reminder, onchange: ({ target }) => save({ reminder_minutes: +target.value }, () => (target.value = String(state.settings.reminder_minutes))) },
     [5, 10, 15, 30, 60, 120].map((m) => h("option", { value: m, selected: m === state.settings.reminder_minutes }, m % 60 ? `${m} min` : `${m / 60} h`)));
   return [
     h("p", { className: "dim" }, "These switches are for the notifications of the Android app. They apply to each favorite with its bell on."),
     h("section", { className: "card" }, SETTINGS.map(([key, name, text]) =>
       h("label", { className: "set" }, h("div", { className: "grow" }, name, h("small", {}, text)), key === "reminder" && minutes,
-        h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.settings[key], onchange: (ev) => {
-          if (key === "reminder") minutes.disabled = !ev.target.checked;
-          save({ [key]: ev.target.checked });
+        h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.settings[key], onchange: ({ target }) => {
+          const follow = () => key === "reminder" && (minutes.disabled = !target.checked);
+          follow();
+          save({ [key]: target.checked }, () => ((target.checked = !!state.settings[key]), follow()));
         } })))),
     h("p", {}, h("a", { className: "chip", href: "/keascore.apk" }, "Download the Android app")),
   ];

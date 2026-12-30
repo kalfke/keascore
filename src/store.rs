@@ -105,14 +105,21 @@ impl Store {
     pub async fn upsert(&self, events: Vec<Event>, now: i64) -> Result<usize> {
         let mut inner = self.inner.write().await;
         let mut seq = inner.seq;
-        let mut changed = Vec::new();
+        let mut changed: Vec<Event> = Vec::new();
+        // An answer can have an event two times: the second one must not be news again.
+        let mut places: HashMap<String, usize> = HashMap::new();
         let mut news = Vec::new();
         for new in events {
-            let mut e = match inner.events.get(&new.id) {
+            let place = places.get(&new.id).copied();
+            let old = match place {
+                Some(i) => Some(&changed[i]),
+                None => inner.events.get(&new.id).map(|e| &**e),
+            };
+            let mut e = match old {
                 None => new,
                 Some(old) => {
                     let e = diff::merge(old, new);
-                    if e == **old {
+                    if e == *old {
                         continue;
                     }
                     for mut m in diff::moments(old, &e, now) {
@@ -133,7 +140,13 @@ impl Store {
             };
             seq += 1;
             e.seq = seq;
-            changed.push(e);
+            match place {
+                Some(i) => changed[i] = e,
+                None => {
+                    places.insert(e.id.clone(), changed.len());
+                    changed.push(e);
+                }
+            }
         }
         if changed.is_empty() {
             return Ok(0);

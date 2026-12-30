@@ -55,7 +55,7 @@ All requests go through `src/fetch.rs`:
   a competition), 90 s (a day) or some minutes (golf and practice). It waits 4 s at most, and then it shows what the server has;
 * match details and tables are read when somebody opens them, and then kept. After an error, the next try is 5 minutes
   later. When 2 clients open the same page, there is one request;
-* each logo is read once.
+* each logo is read once. A missing one is asked for again after a week.
 
 The page **Settings → Sources** shows the requests of today, the requests, errors and
 refusals (429 and 403) of each day of the last month, and all differences between two sources.
@@ -155,4 +155,7 @@ To use a development server on a phone: `adb reverse tcp:8080 tcp:8080`, then co
 1. The server compares each new state of an event with the old one (`src/diff.rs`) and stores what happened.
 2. The app syncs each 15 minutes and sets one exact alarm for the next reminder or start (`Planner.kt`).
 3. When a followed game starts, the app opens a connection that waits on the server for news
-   (`LiveService.kt`). It closes after the game. Golf uses only the 15-minute sync, because a tournament runs for days.
+   (`LiveService.kt`). It closes after the game. Android demands a notification for this: the silent "Live
+   connection". It shows the score only if "Goals and points" is on. Only you can hide it:
+   the settings of the app have a button that opens its Android page. The goals still come at once. Golf uses only
+   the 15-minute sync, because a tournament runs for days.

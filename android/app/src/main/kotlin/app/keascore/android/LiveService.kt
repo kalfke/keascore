@@ -13,7 +13,6 @@ import androidx.core.content.ContextCompat
 import app.keascore.core.Event
 import app.keascore.core.LocalState
 import app.keascore.core.Planner
-import app.keascore.core.Status
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,9 +30,9 @@ import java.io.IOException
 class LiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    @Volatile private var loop: Job? = null
-
-    @Volatile private var lastStart = 0
+    // Both change only with the lock of this object.
+    private var loop: Job? = null
+    private var lastStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -42,8 +41,10 @@ class LiveService : Service() {
         // Android wants the notification in the first seconds, also if there is nothing to do.
         val notification = Notifier.live(this, lines())
         ServiceCompat.startForeground(this, Notifier.LIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        lastStart = startId
-        if (loop?.isActive != true) loop = scope.launch { run() }
+        synchronized(this) {
+            lastStart = startId
+            if (loop?.isActive != true) loop = scope.launch { run() }
+        }
         return START_NOT_STICKY // the alarm or the next sync starts it again
     }
 
@@ -53,7 +54,7 @@ class LiveService : Service() {
             .apply { setReferenceCounted(false) }
         wakeLock = lock
         var pause = 30_000L
-        while (active().isNotEmpty()) {
+        while (!stopIfDone()) {
             lock.acquire(8 * LocalState.MINUTE) // again in each turn, so it cannot stay forever
             try {
                 repo.sync(waitSeconds = 50)
@@ -75,10 +76,18 @@ class LiveService : Service() {
             if (Notifier.allowed(this)) update()
         }
         lock.release()
-        // With the number, Android ignores this if a new start is on its way. Without it, a start
-        // that comes at this moment would crash the app.
-        loop = null // so that this new start makes a new loop
+    }
+
+    /**
+     * True if no game runs: the loop must end. A start before this gets its game from the running loop, and
+     * a start after this makes a new loop. With the number, Android ignores the stop if a new start is on its way.
+     */
+    @Synchronized
+    private fun stopIfDone(): Boolean {
+        if (active().isNotEmpty()) return false
+        loop = null
         stopSelf(lastStart)
+        return true
     }
 
     @Suppress("MissingPermission") // the caller checks
@@ -86,16 +95,7 @@ class LiveService : Service() {
 
     private fun active(): List<Event> = Planner().live(repo.state.value, System.currentTimeMillis())
 
-    private fun lines(): List<String> = active().sortedBy { it.status != Status.LIVE }.map { e ->
-        val (home, away) = e.home to e.away
-        val text = when {
-            home != null && away != null && home.score.isNotEmpty() ->
-                "${home.name} ${home.score} - ${away.score} ${away.name}  ${e.clock}".trim()
-
-            else -> "${e.title}  ${e.clock}".trim()
-        }
-        if (e.source.isEmpty()) text else "$text · ${e.source}"
-    }
+    private fun lines(): List<String> = Planner().liveLines(repo.state.value, System.currentTimeMillis())
 
     override fun onDestroy() {
         scope.cancel()

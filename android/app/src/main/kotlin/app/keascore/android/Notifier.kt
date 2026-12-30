@@ -16,7 +16,7 @@ import app.keascore.core.Notice
 
 /** One channel for each type of event, so Android can also set the sound of each type. */
 object Notifier {
-    private const val LIVE = "live"
+    const val LIVE = "live"
     const val LIVE_ID = 1
 
     private val CHANNELS = listOf(
@@ -34,11 +34,15 @@ object Notifier {
         val manager = context.getSystemService(NotificationManager::class.java)
         val channels = CHANNELS.map { (id, name) -> NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH) }
         val live = NotificationChannel(LIVE, "Live connection", NotificationManager.IMPORTANCE_LOW)
-        live.description = "Visible while a game that you follow runs"
+        live.description = "Silent, while a game that you follow runs. It shows the score if \"Goals and points\" is on in the app."
         manager.createNotificationChannels(channels + live)
     }
 
     fun allowed(context: Context) = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /** Only the user can hide it: Android does not let the app do this while the service runs. */
+    fun showsLive(context: Context) = context.getSystemService(NotificationManager::class.java)
+        .getNotificationChannel(LIVE)?.importance != NotificationManager.IMPORTANCE_NONE
 
     fun show(context: Context, n: Notice) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -65,7 +69,7 @@ object Notifier {
     fun live(context: Context, lines: List<String>): Notification = NotificationCompat.Builder(context, LIVE)
         .setSmallIcon(R.drawable.ic_notification)
         .setColor(ACCENT)
-        .setContentTitle(lines.firstOrNull() ?: "Waiting for live scores")
+        .setContentTitle(lines.firstOrNull() ?: "Waiting for news")
         .setContentText(lines.drop(1).joinToString(" · "))
         .setStyle(NotificationCompat.InboxStyle().also { style -> lines.drop(1).take(6).forEach(style::addLine) })
         .setOngoing(true)

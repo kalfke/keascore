@@ -80,6 +80,10 @@ export function byStart(events, leagues) {
   return blocks;
 }
 
+/** True if `side` did not win: it lost, or the result is a draw. Its name and score are then gray. */
+export const isGray = (e, side, other) =>
+  e.status === "finished" && (other.winner || (!side.winner && side.score !== "" && side.score === other.score));
+
 export const isFollowed = (e, ids) =>
   ids.has(e.league) || [e.home, e.away].some((s) => s && ids.has(s.id)) || e.field.some((x) => ids.has(x.id));
 

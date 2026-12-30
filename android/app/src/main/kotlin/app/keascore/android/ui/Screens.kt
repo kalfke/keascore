@@ -5,8 +5,10 @@ import android.app.AlarmManager
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+import android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
 import android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
 import android.provider.Settings.EXTRA_APP_PACKAGE
+import android.provider.Settings.EXTRA_CHANNEL_ID
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -66,6 +68,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.keascore.android.BuildConfig
+import app.keascore.android.Notifier
 import app.keascore.core.Api
 import app.keascore.core.Details
 import app.keascore.core.Event
@@ -927,6 +930,12 @@ fun SettingsScreen(state: LocalState, model: AppModel) {
                 val power = context.getSystemService(PowerManager::class.java)
                 TextButton({ context.startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, context.packageName)) }) {
                     Text("Sounds of the notification types")
+                }
+                if (Notifier.showsLive(context)) {
+                    val channel = Intent(ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, context.packageName)
+                    TextButton({ context.startActivity(channel.putExtra(EXTRA_CHANNEL_ID, Notifier.LIVE)) }) {
+                        Text("Hide the notification \"Live connection\"")
+                    }
                 }
                 if (!power.isIgnoringBatteryOptimizations(context.packageName)) {
                     TextButton({ context.startActivity(Intent(ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())) }) {

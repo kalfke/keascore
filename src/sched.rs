@@ -411,8 +411,8 @@ impl Scheduler {
             } else {
                 every
             };
-            if self.due(&key, every, now).await? {
-                self.finish(&key, every, self.load(l).await).await?;
+            if self.begin(&key, every, now).await? {
+                self.finish(&key, now, self.load(l).await).await?;
                 return Ok(true);
             }
         }
@@ -424,8 +424,8 @@ impl Scheduler {
             .filter(|_| sportsdb)
         {
             let key = format!("team:{f}");
-            if self.due(&key, DAY, now).await? {
-                self.finish(&key, DAY, self.load_team(f).await).await?;
+            if self.begin(&key, DAY, now).await? {
+                self.finish(&key, now, self.load_team(f).await).await?;
                 return Ok(true);
             }
         }
@@ -434,12 +434,12 @@ impl Scheduler {
             .filter(|l| l.source == Source::Espn && has_teams(l) && ready(l))
         {
             let key = format!("teams:{}", l.id);
-            if self.due(&key, 14 * DAY, now).await? {
+            if self.begin(&key, 14 * DAY, now).await? {
                 let done = async {
                     let root = self.fetch.json(&espn::teams_url(l.id)).await?;
                     self.store.add_teams(espn::teams(l, &root)).await
                 };
-                self.finish(&key, 14 * DAY, done.await).await?;
+                self.finish(&key, now, done.await).await?;
                 return Ok(true);
             }
         }
@@ -451,9 +451,9 @@ impl Scheduler {
             if (has_second_scores(l) || !l.calendar.is_empty())
                 && open
                 && l.source != Source::SportsDb
-                && self.due(&key, DAY, now).await?
+                && self.begin(&key, DAY, now).await?
             {
-                self.finish(&key, DAY, self.cross_check(l, &follows, now).await)
+                self.finish(&key, now, self.cross_check(l, &follows, now).await)
                     .await?;
                 return Ok(true);
             }
@@ -461,27 +461,36 @@ impl Scheduler {
         Ok(false)
     }
 
-    /// A job that failed comes again in 1 hour, and not only after its full time.
-    async fn finish(&self, key: &str, every: i64, result: Result<()>) -> Result<()> {
+    /// Like `due`, for a job that can fail or that a restart can stop: until `finish`, it comes again in 1 hour.
+    async fn begin(&self, key: &str, every: i64, now: i64) -> Result<bool> {
+        self.take(key, every, now, HOUR.min(every)).await
+    }
+
+    /// The job of `begin` ended. After an error, it stays as it is.
+    async fn finish(&self, key: &str, now: i64, result: Result<()>) -> Result<()> {
         match result {
-            Ok(()) => tracing::debug!("{key}: done"),
-            Err(e) => {
-                tracing::warn!("{key}: {e:#}");
-                let last = clock::now() - every + HOUR.min(every);
-                db::set(&self.store.db, &format!("at:{key}"), &last).await?;
+            Ok(()) => {
+                tracing::debug!("{key}: done");
+                db::set(&self.store.db, &format!("at:{key}"), &now).await?;
             }
+            Err(e) => tracing::warn!("{key}: {e:#}"),
         }
         Ok(())
     }
 
     /// True if `every` ms passed since the last time. Then the time starts again.
     async fn due(&self, key: &str, every: i64, now: i64) -> Result<bool> {
+        self.take(key, every, now, every).await
+    }
+
+    /// True if `every` ms passed since the last time. The next time is then in `next` ms.
+    async fn take(&self, key: &str, every: i64, now: i64, next: i64) -> Result<bool> {
         let key = format!("at:{key}");
         let last: i64 = db::get(&self.store.db, &key).await?.unwrap_or(0);
         if now - last < every {
             return Ok(false);
         }
-        db::set(&self.store.db, &key, &now).await?;
+        db::set(&self.store.db, &key, &(now - every + next)).await?;
         Ok(true)
     }
 
@@ -506,20 +515,7 @@ impl Scheduler {
                 if today.day() <= 2 {
                     months.insert(0, first - 1.month());
                 }
-                for m in months {
-                    let month = m.strftime("%Y%m").to_string();
-                    let root = self.fetch.json(&espn::scoreboard_url(l.id, &month)).await?;
-                    let events = espn::events(l, &root);
-                    let days = missing_days(&events, m, today);
-                    let same = |e: &Event| espn::day(e.start).strftime("%Y%m").to_string() == month;
-                    self.remove_missing(l, same, &events).await?;
-                    self.save_calendar(events).await?;
-                    for d in days {
-                        let url = espn::scoreboard_url(l.id, &d.strftime("%Y%m%d").to_string());
-                        let root = self.fetch.json(&url).await?;
-                        self.save_calendar(espn::events(l, &root)).await?;
-                    }
-                }
+                self.load_months(l, &months, today).await?;
             }
             Source::MotoGp(_) => {
                 let mut years = vec![today.year()];
@@ -563,13 +559,13 @@ impl Scheduler {
         let now = clock::now();
         let n = l.sportsdb;
         let key = format!("season:{}", l.id);
-        if self.due(&key, 7 * DAY, now).await? {
+        if self.begin(&key, 7 * DAY, now).await? {
             let done = async {
                 let season = sportsdb::season(l, clock::today());
                 let root = self.sportsdb(Call::Season(n, &season)).await?;
                 self.save_calendar(sportsdb::events(l, &root)).await
             };
-            self.finish(&key, 7 * DAY, done.await).await?;
+            self.finish(&key, now, done.await).await?;
         }
         let next = self.sportsdb(Call::Next(n)).await?;
         self.save_calendar(sportsdb::events(l, &next)).await?;
@@ -608,6 +604,34 @@ impl Scheduler {
             })
     }
 
+    async fn load_months(&self, l: &League, months: &[Date], today: Date) -> Result<()> {
+        let mut all = Vec::new();
+        let mut complete = Vec::new();
+        for m in months {
+            let month = m.strftime("%Y%m").to_string();
+            let root = self.fetch.json(&espn::scoreboard_url(l.id, &month)).await?;
+            let mut events = espn::events(l, &root);
+            let days = missing_days(&events, *m, today);
+            // An empty or a cut answer does not say that a match is gone.
+            if !events.is_empty() && !is_cut(&events) {
+                complete.push(month);
+            }
+            for d in days {
+                let url = espn::scoreboard_url(l.id, &d.strftime("%Y%m%d").to_string());
+                let root = self.fetch.json(&url).await?;
+                events.extend(espn::events(l, &root));
+            }
+            self.save_calendar(events.clone()).await?;
+            all.extend(events);
+        }
+        // Only now: a match can have moved to the next month, and that is news.
+        let same = |e: &Event| {
+            let month = espn::day(e.start).strftime("%Y%m").to_string();
+            complete.contains(&month)
+        };
+        self.remove_missing(l, same, &all).await
+    }
+
     /// The answer of a week has all games from its first one to its last one.
     pub(crate) async fn load_weeks(&self, l: &League, weeks: &[String]) -> Result<()> {
         let mut all = Vec::new();
@@ -616,7 +640,10 @@ impl Scheduler {
             let root = self.fetch.json(&espn::scoreboard_url(l.id, dates)).await?;
             let events = espn::events(l, &root);
             let starts = || events.iter().map(|e| e.start);
-            times.extend(starts().min().zip(starts().max()));
+            // A cut answer does not say that a match is gone.
+            if !is_cut(&events) {
+                times.extend(starts().min().zip(starts().max()));
+            }
             self.save_calendar(events.clone()).await?;
             all.extend(events);
         }
@@ -626,15 +653,14 @@ impl Scheduler {
         Ok(())
     }
 
-    /// A match that is no longer in the answer for its time, which is that of `same`
+    /// A match that is no longer in the answers. `same`: its time is in a complete answer.
     async fn remove_missing(
         &self,
         l: &League,
         same: impl Fn(&Event) -> bool,
         new: &[Event],
     ) -> Result<()> {
-        // An empty or a cut answer does not say that a match is gone.
-        if new.is_empty() || is_cut(new) {
+        if new.is_empty() {
             return Ok(());
         }
         let ids: std::collections::HashSet<&str> = new.iter().map(|e| e.id.as_str()).collect();
@@ -1108,5 +1134,79 @@ mod tests {
         ));
         assert!(is_followed(&l("soccer/eng.fa"), &f("team", "soccer:363")));
         assert!(is_followed(&l("golf/eur"), &f("league", "golf/eur")));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_a_restart_stops_comes_again_in_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scheduler(dir.path()).await;
+        let now = clock::now();
+        assert!(s.begin("teams:x", 14 * DAY, now).await.unwrap());
+        drop(s);
+        let s = scheduler(dir.path()).await;
+        let begin = async |at| s.begin("teams:x", 14 * DAY, at).await.unwrap();
+        assert!(!begin(now + 59 * MINUTE).await);
+        let later = now + 61 * MINUTE;
+        assert!(begin(later).await);
+        s.finish("teams:x", later, Ok(())).await.unwrap();
+        assert!(!begin(later + 13 * DAY).await);
+        assert!(begin(later + 14 * DAY).await);
+    }
+
+    #[tokio::test]
+    async fn a_match_that_moves_to_the_next_month_has_a_new_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = scheduler(dir.path()).await;
+        let l = catalog::league("soccer/eng.1").unwrap();
+        let today = clock::today();
+        let first = today.first_of_month() + 1.month();
+        let months = [first, first + 1.month()];
+        let at = |m: Date| format!("{}T15:00Z", m + 9.days());
+        let game = |id: &str, at: &str| {
+            let side = |which: &str| serde_json::json!({"homeAway": which, "team": {"id": "1", "displayName": which}});
+            serde_json::json!({"id": id, "date": at, "status": {"type": {"state": "pre"}}, "competitions": [{"date": at, "competitors": [side("home"), side("away")]}]})
+        };
+        let start = |m| crate::sources::time(&at(m)).unwrap();
+        s.save(
+            ["moved", "gone", "stays"]
+                .map(|id| soccer(&format!("espn:{id}"), l.id, start(months[0])))
+                .into(),
+        )
+        .await
+        .unwrap();
+        let this = months[0].strftime("dates=%Y%m&").to_string();
+        let (a, b) = (at(months[0]), at(months[1]));
+        let fetch = Fetcher::new(s.store.db.clone(), true).await.unwrap();
+        let fake = move |url: &str| {
+            let events = if url.contains(&this) {
+                [game("stays", &a)]
+            } else {
+                [game("moved", &b)]
+            };
+            (
+                200,
+                serde_json::json!({"events": events})
+                    .to_string()
+                    .into_bytes(),
+            )
+        };
+        assert!(fetch.fake.set(Box::new(fake)).is_ok());
+        s.fetch = Arc::new(fetch);
+        s.load_months(&l, &months, today).await.unwrap();
+
+        let event = async |id| s.store.event(id).await.unwrap();
+        let moved = event("espn:moved").await;
+        assert_eq!(
+            (moved.status, moved.start),
+            (Status::Scheduled, start(months[1]))
+        );
+        assert_eq!(event("espn:gone").await.status, Status::Removed);
+        assert_eq!(event("espn:stays").await.status, Status::Scheduled);
+        let news = s.store.read().await.moments.clone();
+        let news: Vec<_> = news
+            .iter()
+            .map(|m| (m.event.as_str(), m.kind.as_str()))
+            .collect();
+        assert_eq!(news, [("espn:moved", "change")]);
     }
 }

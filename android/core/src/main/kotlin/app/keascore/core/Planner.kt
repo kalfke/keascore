@@ -119,6 +119,19 @@ class Planner(private val zone: ZoneId = ZoneId.systemDefault()) {
         }
     }
 
+    /** The lines of the silent notification of the live connection. Without the switch for goals, only the names. */
+    fun liveLines(s: LocalState, now: Long): List<String> = live(s, now).sortedBy { it.status != Status.LIVE }.map { e ->
+        if (!s.settings.score) return@map e.title
+        val (home, away) = e.home to e.away
+        val text = when {
+            home != null && away != null && home.score.isNotEmpty() ->
+                "${home.name} ${home.score} - ${away.score} ${away.name}  ${e.clock}".trim()
+
+            else -> "${e.title}  ${e.clock}".trim()
+        }
+        if (e.source.isEmpty()) text else "$text · ${e.source}"
+    }
+
     private fun hasLive(e: Event) = e.hasLive || e.league.startsWith("motogp/")
 
     /** The notifications for the news of an answer; [s] already has the new events. */

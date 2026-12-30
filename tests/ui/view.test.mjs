@@ -1,7 +1,7 @@
 // node tests/ui/view.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SETTINGS, addDays, bellChange, byLeague, byStart, notifies, entryDetail, headline, isFollowed, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
+import { SETTINGS, addDays, bellChange, byLeague, byStart, notifies, entryDetail, headline, isFollowed, isGray, leaders, isoDate, label, shares, startOf, when } from "../../static/view.js";
 
 const event = (e) => ({ status: "scheduled", clock: "", kind: "match", field: [], start: Date.parse("2027-01-21T05:00Z"), ...e });
 
@@ -88,4 +88,14 @@ test("the bell of one event is an exception to the bells of its teams and league
   // Off, and then back to the usual state without an entry
   assert.deepEqual(bellChange(e, [team(true)], {}), { kind: "event", id: "e", notify: false, on: true });
   assert.deepEqual(bellChange(e, [team(true), own(false)], {}), { kind: "event", id: "e", notify: true, on: false });
+});
+
+test("the loser is gray, and both sides after a draw", () => {
+  const gray = (status, a, b) => [isGray({ status }, a, b), isGray({ status }, b, a)];
+  const side = (score, winner = false) => ({ score, winner });
+  assert.deepEqual(gray("finished", side("2", true), side("1")), [false, true]);
+  assert.deepEqual(gray("finished", side("1"), side("1")), [true, true]);
+  assert.deepEqual(gray("finished", side("1", true), side("1")), [false, true]); // after penalties
+  assert.deepEqual(gray("finished", side(""), side("")), [false, false]); // no result yet
+  assert.deepEqual(gray("live", side("1"), side("1")), [false, false]);
 });

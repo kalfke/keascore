@@ -308,15 +308,15 @@ fun EventRow(e: Event, withDay: Boolean, bell: (@Composable () -> Unit)? = null,
 
 @Composable
 private fun SideRow(e: Event, s: Side, other: Side) = Row(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-    val lost = e.status == Status.FINISHED && other.winner
+    val gray = e.isGray(s, other)
     Logo(s.logo, s.name, 18.dp)
-    Text(s.name, Modifier.weight(1f), color = if (lost) Kea.colors.dim else Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(s.name, Modifier.weight(1f), color = if (gray) Kea.colors.dim else Kea.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (e.sport == "tennis") s.periods.forEach { Text(it, color = Kea.colors.dim, fontSize = 12.sp) }
     Text(
         s.score,
         color = if (e.isLiveNow) {
             Kea.colors.live
-        } else if (lost) {
+        } else if (gray) {
             Kea.colors.dim
         } else {
             Kea.colors.text

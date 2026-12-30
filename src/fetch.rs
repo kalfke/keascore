@@ -455,7 +455,7 @@ impl Fetcher {
                     || moved
                     || matches!(s, StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN)
                 {
-                    let secs = retry.and_then(|r| r.parse().ok());
+                    let secs = retry.and_then(|r| retry_after(&r, clock::now()));
                     state.failed(Some((s, secs)), format!("HTTP {s}"));
                 }
                 Err(anyhow!("{host}{}: HTTP {s}", clean_path(parsed.path())))
@@ -496,6 +496,16 @@ async fn send(
     let retry = head(header::RETRY_AFTER);
     let body = res.bytes().await?;
     Ok((status, tag, retry, body.to_vec()))
+}
+
+/// `Retry-After` in seconds: it is a number, or a date like `Wed, 21 Oct 2026 07:28:00 GMT`.
+fn retry_after(text: &str, now: i64) -> Option<i64> {
+    let text = text.trim();
+    text.parse().ok().or_else(|| {
+        let until = jiff::fmt::rfc2822::parse(text).ok()?;
+        let ms = until.timestamp().as_millisecond() - now;
+        Some((ms / 1000).max(0))
+    })
 }
 
 /// ESPN has one address for the scores, and one for golf.
@@ -570,6 +580,16 @@ mod tests {
             s.failed(Some((StatusCode::FORBIDDEN, None)), "403".into());
         }
         assert!((86_390..=86_400).contains(&wait(&s)));
+    }
+
+    #[test]
+    fn retry_after_is_a_number_or_a_date() {
+        let now = crate::sources::time("2026-10-21T07:00:00Z").unwrap();
+        let wait = |s: &str| retry_after(s, now);
+        assert_eq!(wait("120"), Some(120));
+        assert_eq!(wait("Wed, 21 Oct 2026 07:28:00 GMT"), Some(28 * 60));
+        assert_eq!(wait("Wed, 21 Oct 2026 06:00:00 GMT"), Some(0));
+        assert_eq!(wait("soon"), None);
     }
 
     #[tokio::test]

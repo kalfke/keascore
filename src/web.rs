@@ -1,7 +1,7 @@
 //! The browser client: static files compiled into the binary. Also the logos of the teams:
 //! the server asks for each one once and keeps it, so a browser never asks a source.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use axum::{
     Router,
@@ -104,12 +104,11 @@ async fn picture(st: &AppState, url: &str) -> ApiResult<impl IntoResponse + use<
     let name: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
     let dir = st.config.data_dir.join("logos");
     let path = dir.join(name);
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(_) => download(st, &url, &dir, &path).await?,
+    let bytes = match kept(&path).await {
+        Some(b) => b,
+        None => download(st, &url, &dir, &path).await?,
     };
-    // An empty file: the source does not have this picture.
-    if bytes.is_empty() {
+    if !is_png(&bytes) {
         return Err(ApiError::NotFound);
     }
     Ok((
@@ -124,18 +123,39 @@ async fn picture(st: &AppState, url: &str) -> ApiResult<impl IntoResponse + use<
     ))
 }
 
+fn is_png(b: &[u8]) -> bool {
+    b.starts_with(b"\x89PNG")
+}
+
+/// What to keep when the source does not have a picture, and when it sent something else.
+const MISSING: &[u8] = b"";
+const UNREADABLE: &[u8] = b"?";
+
+/// The file, if it is still good. A picture stays. A source can get a missing one later, and
+/// a page for an error goes away soon.
+async fn kept(path: &Path) -> Option<Vec<u8>> {
+    let b = tokio::fs::read(path).await.ok()?;
+    if is_png(&b) {
+        return Some(b);
+    }
+    let changed = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
+    let hours = if b == MISSING { 7 * 24 } else { 1 };
+    let age = changed.elapsed().unwrap_or_default();
+    (age < Duration::from_secs(hours * 3600)).then_some(b)
+}
+
 /// Reads a picture from its source and keeps it. A page asks for the same logo many times at
 /// once: only the first one makes a request.
 async fn download(st: &AppState, url: &str, dir: &Path, path: &Path) -> ApiResult<Vec<u8>> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
-    if let Ok(b) = tokio::fs::read(path).await {
+    if let Some(b) = kept(path).await {
         return Ok(b);
     }
     let b = match st.fetch.get(url, false).await {
-        Ok(Answer::New(b)) if b.starts_with(b"\x89PNG") => b,
-        Ok(_) => vec![],
-        Err(e) if e.to_string().ends_with("404 Not Found") => vec![],
+        Ok(Answer::New(b)) if is_png(&b) => b,
+        Ok(_) => UNREADABLE.into(),
+        Err(e) if e.to_string().ends_with("404 Not Found") => MISSING.into(),
         Err(e) => return Err(ApiError::Source(format!("{e:#}"))),
     };
     // With a new name first: a file that is half written would look like a missing picture.

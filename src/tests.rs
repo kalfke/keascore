@@ -2478,3 +2478,50 @@ async fn two_clients_make_one_request() {
     tokio::join!(get(), get(), get());
     assert_eq!(log.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_logo_that_is_missing_or_unreadable_is_asked_for_again_later() {
+    let answer = Arc::new(Mutex::new((200, b"<html>busy</html>".to_vec())));
+    let now = answer.clone();
+    let s = Server::with_sources(move |_| now.lock().unwrap().clone()).await;
+    let url = "/logo?u=https://a.espncdn.com/i/teamlogos/soccer/500/363.png";
+    let status = async || s.call("GET", url, None).await.0;
+    let age = |hours: u64| {
+        let dir = s.state.config.data_dir.join("logos");
+        let path = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+        let file = std::fs::File::options().write(true).open(path.path());
+        let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        file.unwrap().set_modified(then).unwrap();
+    };
+    assert_eq!(status().await, StatusCode::NOT_FOUND);
+    *answer.lock().unwrap() = (404, vec![]);
+    age(2);
+    assert_eq!(status().await, StatusCode::NOT_FOUND);
+    *answer.lock().unwrap() = (200, b"\x89PNG....".to_vec());
+    age(6 * 24);
+    assert_eq!(status().await, StatusCode::NOT_FOUND, "not each time");
+    age(8 * 24);
+    assert_eq!(status().await, StatusCode::OK);
+    *answer.lock().unwrap() = (404, vec![]);
+    age(1000);
+    assert_eq!(status().await, StatusCode::OK, "a picture stays");
+}
+
+#[tokio::test]
+async fn an_event_two_times_in_one_answer_is_news_once() {
+    let s = Server::new().await;
+    let g = |score| game("espn:1", (CHELSEA, score), ("soccer:1", "0"), Status::Live);
+    s.put(g("0")).await;
+    let twice = |a, b| s.state.store.upsert(vec![g(a), g(b)], now());
+    assert_eq!(twice("1", "1").await.unwrap(), 1);
+    let goals = async || {
+        let inner = s.state.store.read().await;
+        inner.moments.iter().filter(|m| m.kind == "score").count()
+    };
+    assert_eq!(goals().await, 1);
+    // The second one has more: both goals are news, and the last state stays.
+    assert_eq!(twice("2", "3").await.unwrap(), 1);
+    assert_eq!(goals().await, 3);
+    let e = s.state.store.event("espn:1").await.unwrap();
+    assert_eq!(e.home.as_ref().unwrap().score, "3");
+}

@@ -97,6 +97,10 @@ data class Event(
             else -> "$group - $name"
         }
 
+    /** True if [side] did not win: it lost, or the result is a draw. Its name and score are then gray. */
+    fun isGray(side: Side, other: Side) = status == Status.FINISHED &&
+        (other.winner || (!side.winner && side.score.isNotEmpty() && side.score == other.score))
+
     fun isFollowed(ids: Set<String>) =
         league in ids || home?.id in ids || away?.id in ids || field.any { it.id in ids }
 }

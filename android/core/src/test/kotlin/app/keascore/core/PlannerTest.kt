@@ -203,6 +203,25 @@ class PlannerTest {
     }
 
     @Test
+    fun `the live connection shows the score only with its switch`() {
+        val running = game.copy(status = Status.LIVE, clock = "45'", home = game.home!!.copy(score = "1"), away = game.away!!.copy(score = "0"))
+        val lines = { on: Boolean -> planner.liveLines(state(running, settings = Settings(score = on)), t0 + HOUR) }
+        assertEquals(listOf("Chelsea 1 - 0 Arsenal  45'"), lines(true))
+        assertEquals(listOf("Chelsea - Arsenal"), lines(false))
+    }
+
+    @Test
+    fun `the loser is gray, and both sides after a draw`() {
+        val gray = { status: Status, a: Side, b: Side -> game.copy(status = status).let { it.isGray(a, b) to it.isGray(b, a) } }
+        val one = Side(score = "1")
+        assertEquals(false to true, gray(Status.FINISHED, Side(score = "2", winner = true), one))
+        assertEquals(true to true, gray(Status.FINISHED, one, one))
+        assertEquals("after penalties", false to true, gray(Status.FINISHED, one.copy(winner = true), one))
+        assertEquals("no result yet", false to false, gray(Status.FINISHED, Side(), Side()))
+        assertEquals(false to false, gray(Status.LIVE, one, one))
+    }
+
+    @Test
     fun `golf with only a day, then with tee times`() {
         val golf = Event("espn:9", league = "golf/eur", sport = "golf", kind = "tournament", name = "Dubai", start = t0, tbd = "2027-01-21")
         val morning = 1_800_547_200_000L // 2027-01-21 8:00 in Los Angeles
